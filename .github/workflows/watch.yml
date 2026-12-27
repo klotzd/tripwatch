@@ -19,23 +19,22 @@ on:
       below: { description: "Alert at this % below normal (blank = category setting)", required: false }
       saving: { description: "and saving at least this much per person (blank = category setting). For action 'alerts': blank = no change, default = reset", required: false }
 permissions: { contents: write, issues: write }
-concurrency: { group: tripwatch }
+# GitHub keeps one waiting run per concurrency group and cancels any older one. So the edit is outside the group and is
+# never dropped. The scan is inside it, and covers everything due, so it also does the work of any scan it replaced.
 jobs:
-  watch:
+  edit:
     runs-on: ubuntu-latest
     steps:
       - name: Only run in a private copy
-        id: guard
         run: |
-          if [ "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" = true ]; then echo "ok=true" >> "$GITHUB_OUTPUT"
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" = true ]; then exit 0
           else echo "::error::This repository is public, so nothing is scanned or saved here. Set up a private copy: see README.md."; exit 1; fi
         env: { GH_TOKEN: "${{ github.token }}" }
       - uses: actions/checkout@v4
-        with: { ref: "${{ github.ref_name }}" }   # newest data, even if this run was queued
+        with: { ref: "${{ github.ref_name }}" }
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - name: Update the watch list
-        id: w
         env:
           ACTION: ${{ inputs.action }}
           DEST: ${{ inputs.destination }}
@@ -59,9 +58,9 @@ jobs:
           if [ -n "$SAVING" ]; then alerts+=("--saving=$SAVING"); fi
           if [ -n "$TARGET" ]; then alerts+=("--target=$TARGET"); fi
           if [ "$TARGET_ONLY" = true ]; then alerts+=(--target-only); fi
-          if [ "$ACTION" = alerts ]; then python tripwatch.py alerts "${alerts[@]}" -- "$DEST"; exit; fi
-          if [ "$ACTION" = group ]; then python tripwatch.py group -- "$DEST" "$GROUP"; exit; fi
-          if [ "$ACTION" != add ]; then python tripwatch.py "$ACTION" "$DEST"; exit; fi
+          if [ "$ACTION" = alerts ]; then bash edit.sh python tripwatch.py alerts "${alerts[@]}" -- "$DEST"; exit; fi
+          if [ "$ACTION" = group ]; then bash edit.sh python tripwatch.py group -- "$DEST" "$GROUP"; exit; fi
+          if [ "$ACTION" != add ]; then bash edit.sh python tripwatch.py "$ACTION" "$DEST"; exit; fi
           args=(--trip "$TRIP" --category "$CATEGORY" --travellers "$PAX")
           if [ "$LONG" = true ]; then args+=(--long-haul); fi
           if [ "$DIRECT" = true ]; then args+=(--direct); fi
@@ -70,12 +69,21 @@ jobs:
           if [ -n "$AIRLINES" ]; then args+=("--airline=$AIRLINES"); fi
           if [ -n "$HOTELS" ]; then args+=("--hotels=$HOTELS"); fi
           if [ -n "$DATES" ]; then read -r a b <<< "$DATES"; args+=("--from=$a" "--to=$b"); fi
-          python tripwatch.py add "${args[@]}" "${alerts[@]}" -- "$DEST"
+          bash edit.sh python tripwatch.py add "${args[@]}" "${alerts[@]}" -- "$DEST"
+  scan:
+    needs: edit
+    if: inputs.action == 'add'
+    concurrency: { group: tripwatch }
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "${{ github.ref_name }}" }   # newest list, including edits made while this waited
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
       - name: First scan
-        if: inputs.action == 'add'
         run: python tripwatch.py scan      # new watches are always due
         env: { SERPAPI_KEY: "${{ secrets.SERPAPI_KEY }}" }
       - name: Save results and alert
-        if: always() && steps.guard.outputs.ok
+        if: always()
         run: bash save.sh
         env: { GH_TOKEN: "${{ github.token }}" }

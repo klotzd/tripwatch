@@ -127,7 +127,7 @@ class App:
         self.src, self.root, self.today = source, Path(root), today or date.today()
         cfg = tomllib.loads((HERE / "presets.toml").read_text("utf-8"))
         self.s, self.trips, self.cats = cfg["settings"], cfg["trip"], cfg["category"]
-        self.db = Store(self.root / "prices.sqlite")
+        self.db = Store(self.root / "prices.sqlite"); self.fetched = set()    # requests made by this run
         self.wfile = self.root / "watches.json"
         self.watches = json.loads(self.wfile.read_text("utf-8")) if self.wfile.exists() else []
 
@@ -198,7 +198,10 @@ class App:
         same = lambda x: {k: x.get(k) for k in ("destination", "trip", "category", "origin", "long_haul", "direct", "travellers", "from", "to", "hotel_names", "airlines")}
         if any(same(x) == same(w) for x in self.watches): raise SystemExit(f"You already have this search for {w['destination']}. To change its alerts or group, use Settings on that search.")
         base = re.sub(r"[^a-z0-9]+", "-", f"{dest} {trip} {cat} {airline_label(w)}".lower()).strip("-"); i, n = base, 2
-        while any(x["id"] == i for x in self.watches): i, n = f"{base}-{n}", n + 1
+        # An id is never reused, even after removal: a search added again is due at once and can alert afresh.
+        # Price history is stored by route, not by id, so it still counts towards "normal".
+        old = {x for t in ("scans", "alerts", "rejected") for x, in self.db.c.execute(f"select distinct watch from {t}")}
+        while i in old or any(x["id"] == i for x in self.watches): i, n = f"{base}-{n}", n + 1
         w = {"id": i, **w, "status": "active", "added": self.today.isoformat()}
         if self.window(w)[0] > self.window(w)[1]: raise SystemExit("That date window contains no dates to scan.")
         self.watches.append(w); self.save()
@@ -278,15 +281,16 @@ class App:
 
     def carrier(self, w): return {"include_airlines": ",".join(w["airlines"])} if w.get("airlines") else {}
 
-    def once(self, req):
+    def once(self, req, fresh=False):
+        """Make a request unless this run already has. Unless fresh, today's stored prices from an earlier run will also do."""
         k = json.dumps(req, sort_keys=True)
-        if self.db.c.execute("select 1 from fetched where scanned=? and req=?", (self.today.isoformat(), k)).fetchone():
-            return None                                   # another watch already fetched it today
-        out = self.call(**req)
-        self.db.c.execute("insert into fetched values(?,?)", (self.today.isoformat(), k))
+        if k in self.fetched or not fresh and self.db.c.execute("select 1 from fetched where scanned=? and req=?", (self.today.isoformat(), k)).fetchone():
+            return None
+        out = self.call(**req); self.fetched.add(k)
+        self.db.c.execute("insert or replace into fetched values(?,?)", (self.today.isoformat(), k))
         return out
 
-    def fetch(self, w):
+    def fetch(self, w, fresh=False):
         r, (a, b), t = self.rules(w), self.span(w), self.today.isoformat()
         fs, hs = self.series(w)
         put = lambda s, d1, d2, p: self.db.c.execute("insert or replace into obs values(?,?,?,?,?)", (t, s, d1, d2, p))
@@ -298,17 +302,18 @@ class App:
                     out = self.once(dict(engine="google_flights_calendar", departure_id=w["origin_id"], arrival_id=w["dest_id"],
                         type=1, round_trip_days=days, date_range_start=x.isoformat(), date_range_end=y.isoformat(),
                         travel_class=CABIN[r["cabin"]], stops=r["max_stops"] + 1, adults=1,
-                        currency=self.s["currency"], gl=self.s["country"], hl="en", **self.carrier(w)))
-                    for q in (out or {}).get("prices", []):
-                        if q.get("price") and q.get("return_date"): put(fs, q["outbound_date"], q["return_date"], q["price"])
+                        currency=self.s["currency"], gl=self.s["country"], hl="en", **self.carrier(w)), fresh)
+                    got = [q for q in (out or {}).get("prices", []) if q.get("price") and q.get("return_date")]
+                    if got: self.db.c.execute("delete from obs where scanned=? and series=? and d1 between ? and ? and julianday(d2)-julianday(d1)=?", (t, fs, x.isoformat(), y.isoformat(), days))   # drop dates no longer on sale
+                    for q in got: put(fs, q["outbound_date"], q["return_date"], q["price"])
                     x = y + timedelta(1)
         for h in w.get("hotels", []) if r["hotel_class"] else []:
             out = self.once(dict(engine="google_hotels_price_calendar", property_token=h["token"], start_date=a.isoformat(),
                 end_date=(b + timedelta(max(r["days"]))).isoformat(), adults=min(w["travellers"], 2),
-                currency=self.s["currency"], gl=self.s["country"], hl="en"))
-            for q in (out or {}).get("prices", []):
-                p = q.get("extracted_after_taxes_fees") or q.get("extracted_display_price")
-                if p: put(hs[h["name"]], q["date"], "", p)
+                currency=self.s["currency"], gl=self.s["country"], hl="en"), fresh)
+            got = [(q["date"], p) for q in (out or {}).get("prices", []) if (p := q.get("extracted_after_taxes_fees") or q.get("extracted_display_price"))]
+            if got: self.db.c.execute("delete from obs where scanned=? and series=? and d1 between ? and ?", (t, hs[h["name"]], a.isoformat(), (b + timedelta(max(r["days"]))).isoformat()))
+            for d, p in got: put(hs[h["name"]], d, "", p)
         self.db.c.commit()
 
     # -------------------------------------------------------------- analysis
@@ -417,7 +422,40 @@ class App:
                    for d, t in q if not x["target"] or t <= w["target_price"])
 
     # ------------------------------------------------------------------ scan
-    def scan(self, only=None, force=False):
+    def candidates(self, hits):
+        """Best date of each cluster first (dates within 7 days), then the neighbours of any that failed the live check.
+        The caller sends back "alerted", "failed" or "no fare" (the flight itself is gone, whichever hotel) for each."""
+        near = lambda x, days: any(abs((D(x["out"]) - d).days) <= 7 for d in days)
+        done, failed, tried, gone = [], [], set(), set()
+        for neighbours in (False, True):
+            for x in hits:
+                k, trip = (x["item"], x["out"], x["back"]), (x["out"], x["back"])
+                if k in tried or trip in gone or near(x, done) or (near(x, failed) and not neighbours): continue
+                tried.add(k); how = yield x
+                (done if how == "alerted" else failed).append(D(x["out"]))
+                if how == "no fare": gone.add(trip)
+
+    def check(self, w, found, alerts):
+        """Re-price the most promising dates live, adding those that pass to alerts and recording those that fail."""
+        tries = 0
+        hits = sorted((x for x in found if x["hit"]), key=lambda x: (not x["target"], x["total"] if x["target"] else -x["disc"]))
+        queue = self.candidates([x for x in hits if not self.seen(w, x)]); x = next(queue, None)
+        while x and tries < self.s["max_checks_per_watch"]:
+            how = "alerted"
+            if not self.seen(w, x):                       # an alert a moment ago may already cover it
+                tries += 1; ok, why, det = self.confirm(w, x)
+                if not ok:
+                    how = "no fare" if "fare" in why else "failed"
+                    self.db.c.execute("insert into rejected values(?,?,?,?,?)", (self.today.isoformat(), w["id"], x["out"], x["back"], why))
+                elif not self.seen(w, x):
+                    self.db.c.execute("insert into alerts values(?,?,?,?,?,?,?,?,?)", (self.today.isoformat(), w["id"], x["out"], x["back"], x["item"], x["total"], x["normal"], x["kind"], json.dumps(det)))
+                    alerts.append((w, x, det))
+            try: x = queue.send(how)
+            except StopIteration: break
+
+    def scan(self, only=None, force=False, fresh=None):
+        """Scan what is due, or one watch now. Asking for one watch (or --force) fetches new prices even if it was scanned today."""
+        fresh = bool(only or force) if fresh is None else fresh
         last = dict(self.db.c.execute("select watch,max(day) from scans where note='ok' group by watch"))
         todo = [w for w in self.watches if w["status"] == "active" and (not only or w["id"] == only)]
         if only and not todo: raise SystemExit(f"No active watch with id '{only}'")
@@ -428,21 +466,10 @@ class App:
             if self.window(w)[0] > self.window(w)[1]: continue     # its dates have passed
             note = "ok"
             try:
-                self.resolve(w); self.fetch(w)
+                self.resolve(w); self.fetch(w, fresh)
                 found = self.assess(w)
                 if not found: raise DataError("no usable prices returned")
-                done, tries = [], 0
-                hits = sorted((x for x in found if x["hit"]), key=lambda x: (not x["target"], x["total"] if x["target"] else -x["disc"]))
-                for x in hits:
-                    if len(alerts) >= self.s["max_alerts_per_scan"] or tries >= 4: break
-                    if self.seen(w, x) or any(abs((D(x["out"]) - d).days) <= 7 for d in done): continue
-                    done.append(D(x["out"])); tries += 1
-                    ok, why, det = self.confirm(w, x)
-                    if ok and not self.seen(w, x):
-                        self.db.c.execute("insert into alerts values(?,?,?,?,?,?,?,?,?)", (self.today.isoformat(), w["id"], x["out"], x["back"], x["item"], x["total"], x["normal"], x["kind"], json.dumps(det)))
-                        alerts.append((w, x, det))
-                    elif not ok:
-                        self.db.c.execute("insert into rejected values(?,?,?,?,?)", (self.today.isoformat(), w["id"], x["out"], x["back"], why))
+                self.check(w, found, alerts)
             except (DataError, BudgetReached) as e:
                 note = str(e); problems.append((w["id"], note))
             self.db.c.execute("insert into scans values(?,?,?)", (self.today.isoformat(), w["id"], note)); self.db.c.commit()

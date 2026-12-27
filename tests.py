@@ -4,7 +4,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from tripwatch import App, Fake, DataError, HERE
 from webui import Backend, Problem
-import contextlib, io, os, shutil, subprocess, unittest.mock
+import contextlib, io, json, os, shutil, sys, subprocess, unittest.mock
 T0 = date(2027, 1, 4)
 
 class T(unittest.TestCase):
@@ -141,7 +141,7 @@ class T(unittest.TestCase):
     def test_wrong_weekday_ignored(self): self.assertEqual(self.ba(Fake(["2027-04-13"])).scan()[0], [])   # Tuesday
     def test_vanished_price_rejected(self):
         a = self.ba(Fake(["2027-04-15"], live=1.6)); self.assertEqual(a.scan()[0], [])
-        self.assertEqual(a.db.c.execute("select count(*) from rejected").fetchone()[0], 1)
+        self.assertEqual(a.db.c.execute("select distinct d1 from rejected").fetchall(), [("2027-04-15",)])   # both trip lengths tried
     def test_no_repeat_unless_cheaper(self):
         self.ba(Fake(["2027-04-15"])).scan()
         self.assertEqual(self.app(Fake(["2027-04-15"]), T0 + timedelta(7)).scan()[0], [])
@@ -184,6 +184,48 @@ class T(unittest.TestCase):
         for args in (("X", "nope", "business-flights"), ("X", "weekend", "nope")): self.assertRaises(SystemExit, a.add, *args)
         self.assertRaises(SystemExit, a.add, "Cape Town", "long-weekend", "business-flights", long_haul=True)
         self.assertRaises(SystemExit, a.add, "X", "weekend", "economy-flights", **{"from": "2026-01-01", "to": "2026-02-01"})
+    def test_search_added_again_is_scanned_and_can_alert(self):
+        self.ba(Fake(["2027-04-15"])).scan(); a = self.app(Fake(["2027-04-15"]), T0 + timedelta(1)); old = a.watches.pop()["id"]; a.save()
+        w = a.add("Cape Town", "long-weekend", "business-flights", long_haul=True); self.assertNotEqual(w["id"], old)
+        al, pr = a.scan(); self.assertEqual((len(al), pr), (1, [])); self.assertGreater(a.src.n, 0)
+    def test_scan_now_fetches_again_and_drops_sold_out_dates(self):
+        a = self.ba(Fake()); w = a.watches[0]; a.scan(); n = a.cost(w); count = lambda: self.a.db.c.execute("select count(*) from obs where d1='2027-04-15'").fetchone()[0]
+        self.assertEqual(count(), 2); a = self.app(Fake(level=.9)); real = a.src.get; low = lambda: min(x["total"] for x in a.assess(a.watches[0])); before = low()
+        a.src.get = lambda **p: {k: [q for q in v if q.get("outbound_date") != "2027-04-15"] if k == "prices" else v for k, v in real(**p).items()}
+        a.scan(a.watches[0]["id"]); self.assertEqual(a.src.n, n); self.assertEqual(count(), 0); self.assertLess(low(), before)
+        b = self.app(Fake()); b.scan(b.watches[0]["id"], fresh=False); self.assertEqual(b.src.n, 0)               # adding a search reuses today's prices
+    def test_hotel_refetch_keeps_dates_outside_its_window(self):
+        a = self.app(Fake()); add = lambda **k: a.add("Kyoto", "weekend", "hotel-5-star", **k); add(); add(**{"from": "2027-05-01", "to": "2027-05-31"}); a.scan()
+        count = lambda: a.db.c.execute("select count(*) from obs").fetchone()[0]; n = count(); a.fetched.clear(); a.scan(a.watches[1]["id"]); self.assertEqual(count(), n)
+    def test_every_watch_can_alert_in_one_scan(self):
+        a = self.app(Fake()); a.add_many([f"C{i}" for i in range(8)], "long-weekend", "business-flights", group="G", long_haul=True, target_price=9000)
+        self.assertEqual(len({w["id"] for w, _, _ in a.scan()[0]}), 8)
+    def test_failed_check_does_not_hide_the_neighbours(self):
+        class Gone(Fake):
+            bad, asked = (), 0
+            def get(self, **p):
+                self.asked += p["engine"] == "google_flights"
+                return {"best_flights": []} if p["engine"] == "google_flights" and (self.bad == "all" or p["outbound_date"] in self.bad) else super().get(**p)
+        f = Gone(["2027-04-15", "2027-04-16", "2027-06-10"]); f.bad = ["2027-04-16"]; al, pr = self.ba(f).scan()
+        self.assertEqual((sorted(x["out"] for _, x, _ in al), pr), (["2027-04-15", "2027-06-10"], []))
+        f = Gone(); f.bad = "all"; a = self.app(f); a.add("Lima", "long-weekend", "business-flights", long_haul=True, target_price=9000)
+        self.assertEqual(a.scan()[0], []); self.assertEqual(f.asked, a.s["max_checks_per_watch"])                 # and the cost stays bounded
+    @unittest.skipUnless(shutil.which("git") and shutil.which("bash") and os.name != "nt", "needs git and bash")
+    def test_simultaneous_edits_and_a_scan_all_survive(self):
+        self.app(Fake()); t = Path(self.t.name); r, first, towns = t / "r.git", t / "first", ["Lima", "Oslo", "Porto", "Rome"]
+        env = {**os.environ, "GITHUB_ACTIONS": "true", "GITHUB_REF_NAME": "main", "GITHUB_REPOSITORY_OWNER": "dom", "PATH": f"{t}:{os.environ['PATH']}"}
+        g = lambda *c, d=t: subprocess.run(["git", *c], cwd=d, check=True, capture_output=True, text=True).stdout
+        for name, body in (("gh", "cat > /dev/null"), ("python", f'exec "{sys.executable}" "$@"')): (t / name).write_text(f"#!/bin/sh\n{body}\n"); (t / name).chmod(0o755)
+        g("init", "-q", "--bare", "-b", "main", str(r)); g("clone", "-q", str(r), str(first))
+        for f in ("tripwatch.py", "presets.toml", "edit.sh", "save.sh", ".gitignore"): shutil.copy(HERE / f, first)
+        g("add", ".", d=first); g("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "i", d=first); g("push", "-q", "origin", "HEAD:main", d=first)
+        for n in ("scan", *towns): g("clone", "-q", str(r), n)
+        s = App(Fake(), t / "scan"); s.add("Kyoto", "weekend", "economy-flights"); s.scan(); s.db.c.close(); (t / "scan" / "watches.json").unlink()      # results only
+        start = lambda d, *c: subprocess.Popen(["bash", *c], cwd=t / d, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        ps = [start(n, "edit.sh", "python", "tripwatch.py", "add", "--trip", "weekend", "--category", "economy-flights", "--", n) for n in towns] + [start("scan", "save.sh")]
+        self.assertEqual([p.wait(120) for p in ps], [0] * 5); self.assertEqual(sorted(w["destination"] for w in json.loads(g("show", "main:watches.json", d=r))), towns)
+        self.assertIn("prices.sqlite", g("ls-tree", "--name-only", "main", d=r))
+        self.assertEqual(subprocess.run(["bash", "edit.sh", "true"], cwd=t / "Rome", env={**env, "GITHUB_ACTIONS": ""}, capture_output=True).returncode, 1)   # never on your own computer
     def test_form_matches_presets(self):
         a = self.app(Fake()); y = (HERE / ".github/workflows/watch.yml").read_text()
         for k, d in (("trip", a.trips), ("category", a.cats)):

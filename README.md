@@ -92,6 +92,9 @@ alone. An alert says so if a flight in the itinerary is sold by another airline.
 - Without GitHub nothing is scheduled. Scans then run on your computer, only when you press *Scan now*, and need
   `SERPAPI_KEY` set in the terminal that starts the page.
 
+- *Scan now* (or `scan --watch ID`) always fetches new prices, so each press uses lookups.
+- Each watch gets up to 5 live re-checks per scan, however many watches are due. Change `max_checks_per_watch` in `presets.toml`.
+
 ## Change what the words mean
 `presets.toml` defines every trip type (days away, permitted weekdays, stops, journey time) and category
 (cabin, hotel stars, discount and saving thresholds). Add a block and it works from the terminal; add its
@@ -112,7 +115,7 @@ either side are also fetched for comparison.
 
 ## Files
 `watches.json` your list · `resolved.json` cities and hotels it matched · `presets.toml` definitions · `prices.sqlite` price history · `STATUS.md` latest position,
-calls used, rejected candidates · `tests.py` offline tests · `python tripwatch.py demo` sample emails, synthetic prices · `webui.py` and `ui.html` the page
+calls used, rejected candidates · `save.sh` and `edit.sh` save scan results and list changes on GitHub · `tests.py` offline tests · `python tripwatch.py demo` sample emails, synthetic prices · `webui.py` and `ui.html` the page
 
 ## Known limits
 - Fares are priced for one adult. Seats for a larger party are not checked.

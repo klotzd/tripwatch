@@ -11,7 +11,7 @@ horizon_days = 330           # how far ahead to look
 min_lead_days = 10           # ignore departures sooner than this
 every_days = 7               # how often each watch is scanned
 monthly_call_cap = 240       # SerpApi free tier is 250. Raise to c. 950 on the $25 plan.
-max_alerts_per_scan = 5
+max_checks_per_watch = 5     # live re-checks each time a watch is scanned, best dates first. Each is 1 call, or 2 for flight + hotel.
 summary_day = "Sun"          # weekly summary email. "" turns it off.
 hotels_per_watch = 3         # hotels pinned automatically when none are named
 

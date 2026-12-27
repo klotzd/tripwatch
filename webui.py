@@ -171,7 +171,7 @@ class Backend:
         al, pr = [], []
         try:
             for i in b.get("ids") or [b["id"]]:
-                x, y = a.scan(i); al += x; pr += y
+                x, y = a.scan(i, fresh=not b.get("all_due")); al += x; pr += y
         finally: a.db.c.close()
         if pr: raise Problem("; ".join(f"{i}: {why}" for i, why in pr) if len(pr) > 1 else pr[0][1])
         return dict(message=f"Scan finished: {len(al)} new alert{'' if len(al) == 1 else 's'}.")
