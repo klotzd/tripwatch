@@ -3,6 +3,7 @@ import re, tempfile, unittest
 from datetime import date, timedelta
 from pathlib import Path
 from tripwatch import App, Fake, DataError, HERE
+from tripwatch import parse_airlines
 from webui import Backend, Problem
 import contextlib, io, json, os, shutil, sys, subprocess, unittest.mock
 T0 = date(2027, 1, 4)
@@ -332,6 +333,23 @@ class T(unittest.TestCase):
         run = lambda: subprocess.run(["bash", "save.sh"], cwd=me, env=env, capture_output=True, text=True).returncode
         self.assertEqual((run(), log.exists()), (1, False)); hook.unlink(); s = App(None, me); s.db.post(date.today(), "alert", "x", "y"); s.db.c.close()
         self.assertEqual(run(), 0); self.assertTrue(log.read_text().startswith("sent")); self.assertIn("prices.sqlite", log.read_text()); n = log.read_text().count("sent"); self.assertEqual((run(), log.read_text().count("sent")), (0, n))
+    def test_empty_or_marked_files_open_as_nothing_yet(self):
+        self.app(Fake())
+        for data in (b"", b"  \r\n", b"[]", b"\xef\xbb\xbf[]"):
+            for f in ("watches.json", "resolved.json"): (Path(self.t.name) / f).write_bytes(data if f == "watches.json" else data.replace(b"[]", b"{}"))
+            self.assertEqual(Backend(root=self.t.name).state()["watches"], [])
+        f = Path(self.t.name) / "watches.json"
+        for bad in ('[{"id": ', '{}'):
+            f.write_text(bad); be = Backend(root=self.t.name)
+            with self.assertRaises(SystemExit) as e: be.state()
+            self.assertIn("watches.json", str(e.exception)); self.assertEqual(f.read_text(), bad); self.assertTrue(be.options()["categories"])      # the form still works
+    def test_form_options_are_all_accepted(self):
+        self.app(Fake()); be = Backend(root=self.t.name); o = be.options(); p = o["places"]
+        for t in o["trips"]:
+            for c in o["categories"]: self.assertEqual(be.preview(dict(trip=t, category=c["id"], travellers="1", every_days="7", airlines=""))["count"], 1)
+        for a in o["airlines"]: self.assertTrue(parse_airlines(a.split(" (")[0]), a)
+        self.assertTrue(all(len(x) in (3, 4) and x[0] and all(re.fullmatch("[A-Z0-9]{3}", k) for k in x[2].split(",")) for x in p)); names = [", ".join(filter(None, x[:2])) for x in p]
+        self.assertEqual(len(names), len(set(names))); self.assertIn("Lima, Peru", names); self.assertFalse([n for n in names if ";" in n or len(n) > 80])
     def test_form_matches_presets(self):
         a = self.app(Fake()); y = (HERE / ".github/workflows/watch.yml").read_text()
         for k, d in (("trip", a.trips), ("category", a.cats)):

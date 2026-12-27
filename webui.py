@@ -4,7 +4,7 @@ Two modes, chosen automatically:
   connected  this folder's 'origin' is a private GitHub repository: changes to watches.json are pushed,
              GitHub does the scanning, and this page only reads the price history.
   local      no origin, or a public one, where your trips are never sent: scans run here, when you press Scan now, using SERPAPI_KEY."""
-import json, re, shutil, subprocess, tempfile, threading, time, webbrowser, os
+import json, re, shutil, subprocess, tempfile, threading, time, tomllib, traceback, webbrowser, os
 from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -78,6 +78,13 @@ class Backend:
         self.run("git", "push", "-q", "origin", f"HEAD:refs/heads/{to}")
 
     # ----------------------------------------------------------------- read
+    def options(self):
+        """What the form offers. Needs neither your searches nor prices, so a fault there cannot empty the dropdowns."""
+        cfg = tomllib.loads((HERE / "presets.toml").read_text("utf-8"))
+        return dict(trips=list(cfg["trip"]), airlines=[*ALLIANCES.values(), *sorted(f"{n} ({c})" for c, n in AIRLINES.items())],
+                    categories=[dict(id=k, cabin=c.get("cabin"), hotel=c.get("hotel_class"), min_discount=c["min_discount"], min_saving=c["min_saving"]) for k, c in cfg["category"].items()],
+                    every_days=cfg["settings"]["every_days"], currency=cfg["settings"]["currency"], places=json.loads((HERE / "places.json").read_text("utf-8")))
+
     def state(self):
         try: self.pull()
         except Problem as e: self.sync_error = str(e)
@@ -93,8 +100,7 @@ class Backend:
             alerts = self.current(alerts, shown)
             return dict(mode="demo" if self.demo else "connected" if self.connected else "local", sync_error=self.sync_error, unshared=self.unshared, today=a.today.isoformat(),
                         has_key=bool(os.environ.get("SERPAPI_KEY")) or self.demo, currency=a.s["currency"], origin=a.s["origin_label"],
-                        every_days=a.s["every_days"], summary_day=a.s.get("summary_day", ""), used=a.db.used(a.today), cap=a.s["monthly_call_cap"], monthly=round(a.monthly()),
-                        trips=list(a.trips), airlines=[*ALLIANCES.values(), *sorted(f"{n} ({c})" for c, n in AIRLINES.items())], categories=[dict(id=k, cabin=c.get("cabin"), hotel=c.get("hotel_class")) for k, c in a.cats.items()],
+                        summary_day=a.s.get("summary_day", ""), used=a.db.used(a.today), cap=a.s["monthly_call_cap"], monthly=round(a.monthly()),
                         watches=shown, alerts=alerts)
         finally: a.db.c.close()
 
@@ -249,6 +255,7 @@ def handler(be, port):
         def do_GET(self):
             if not self.allowed(): return self.send(403, {"error": "Refused"})
             if self.path == "/": return self.send(200, (HERE / "ui.html").read_bytes(), "text/html")
+            if self.path == "/api/options": return self.answer(lambda b: be.options(), {})
             if self.path == "/api/state": return self.answer(lambda b: be.state(), {})
             self.send(404, {"error": "Not found"})
         def do_POST(self):
@@ -263,8 +270,10 @@ def handler(be, port):
                 with LOCK: out = f(b)
                 self.send(200, out)
             except (Problem, DataError, SystemExit) as e: self.send(400, {"error": str(e)})
-            except BrokenPipeError: pass
-            except Exception as e: self.send(500, {"error": f"{type(e).__name__}: {e}"})
+            except ConnectionError: pass                  # the browser has moved on. Windows reports this in several ways.
+            except Exception as e:
+                traceback.print_exc()                     # the full details, in the window this was started from
+                self.send(500, {"error": f"{type(e).__name__}: {e}"})
     return H
 
 

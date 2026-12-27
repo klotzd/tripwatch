@@ -57,7 +57,8 @@ A target is per person, for the whole trip. Reaching it sends one alert for the 
 30 days only if the price falls a further 5%. Another date that is also well below normal can still alert, as a discount. Use *Only alert at my target price* to ignore discounts.
 
 ## Add a watch
-**On the page:** `python tripwatch.py ui`, choose *Add a search*, fill in the sentence and press *Start watching*. *Current searches*
+**On the page:** `python tripwatch.py ui`, choose *Add a search*, type a city and pick it from the list, choose the rest from the
+dropdowns and press *Start watching*. *Current searches*
 shows results and settings. The change is pushed to
 GitHub and a first scan starts. The page is only for adding and reading: close it and scans carry on.
 It is reachable only from the computer it runs on.
@@ -83,7 +84,7 @@ flight and a hotel), they are listed with what each one covers and are not ranke
 destination is a separate search, so three destinations use three times the lookups. To add one later, use *Add a
 destination* on the group. To move an existing search, use its *Settings*.
 
-**One airline or alliance:** choose it in the sentence, or use `--airline`. Give one alliance (oneworld, Star Alliance,
+**One airline or alliance:** choose it on the page, or use `--airline`. In a terminal, give one alliance (oneworld, Star Alliance,
 SkyTeam), or one or more airlines by name or two-character code (`BA, Iberia`). "Normal" is then worked out from those fares
 alone. An alert says so if a flight in the itinerary is sold by another airline.
 
@@ -119,7 +120,7 @@ either side are also fetched for comparison.
 
 ## Files
 `watches.json` your list · `resolved.json` cities and hotels it matched · `presets.toml` definitions · `prices.sqlite` price history · `STATUS.md` latest position,
-calls used, rejected candidates · `save.sh` and `edit.sh` save scan results and list changes on GitHub · `tests.py` offline tests · `python tripwatch.py demo` sample emails, synthetic prices · `webui.py` and `ui.html` the page
+calls used, rejected candidates · `save.sh` and `edit.sh` save scan results and list changes on GitHub · `tests.py` offline tests · `python tripwatch.py demo` sample emails, synthetic prices · `webui.py` and `ui.html` the page · `places.json` cities to pick from, with airports from [OurAirports](https://ourairports.com/data/) (public domain)
 
 ## Tests
 `python tests.py` runs offline. GitHub runs it on Python 3.11, 3.12 and 3.13 for every code change and pull request.

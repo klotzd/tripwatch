@@ -157,12 +157,21 @@ class App:
         self.s, self.trips, self.cats = cfg["settings"], cfg["trip"], cfg["category"]
         self.db = Store(self.root / "prices.sqlite"); self.fetched = set()    # requests made by this run
         self.wfile = self.root / "watches.json"
-        self.watches = json.loads(self.wfile.read_text("utf-8")) if self.wfile.exists() else []
+        self.watches = self.read(self.wfile, [])
 
         # Scanner findings live in their own file, so scans never edit your list.
         self.rfile = self.root / "resolved.json"
-        self.found = json.loads(self.rfile.read_text("utf-8")) if self.rfile.exists() else {}
+        self.found = self.read(self.rfile, {})
         for w in self.watches: w.update(self.found.get(self.rkey(w), {}))
+
+    @staticmethod
+    def read(f, none):
+        """A missing or empty file means nothing yet. Notepad and PowerShell can add an invisible mark at the start, which is ignored."""
+        text = f.read_text("utf-8-sig").strip() if f.exists() else ""
+        try: out = json.loads(text) if text else none
+        except ValueError as e: raise SystemExit(f"{f.name} is damaged and could not be read ({e}). Nothing was changed.") from None
+        if not isinstance(out, type(none)): raise SystemExit(f"{f.name} does not hold what it should. Nothing was changed.")
+        return out
 
     def rkey(self, w):
         return json.dumps([w["destination"], w.get("origin") or self.s["origin"], self.s["country"], self.cats.get(w["category"], {}).get("hotel_class"), w.get("hotel_names")], ensure_ascii=False)
@@ -229,7 +238,7 @@ class App:
     def hint(self, w):
         """Trips have a long-haul version. Without it, far-away places find nothing."""
         t = self.trips[w["trip"]]; h, far = t["max_outbound_hours"], t.get("long_haul_max_outbound_hours")
-        return f"Long haul is not ticked, so flights out of over {h} hours are ignored." if self.rules(w)["cabin"] and far and not w.get("long_haul") else ""
+        return f"Short haul is selected, so flights out of over {h} hours are ignored." if self.rules(w)["cabin"] and far and not w.get("long_haul") else ""
 
     def scope(self, w):
         """What must match for two watches' prices to be comparable."""
