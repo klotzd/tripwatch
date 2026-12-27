@@ -56,7 +56,8 @@ A target is per person, for the whole trip. Reaching it sends one alert for the 
 30 days only if the price falls a further 5%. Use *Only alert at my target price* to ignore discounts.
 
 ## Add a watch
-**On the page:** `python tripwatch.py ui`, fill in the sentence and press *Start watching*. The change is pushed to
+**On the page:** `python tripwatch.py ui`, choose *Add a search*, fill in the sentence and press *Start watching*. *Current searches*
+shows results and settings. The change is pushed to
 GitHub and a first scan starts. The page is only for adding and reading: close it and scans carry on.
 It is reachable only from the computer it runs on.
 
@@ -66,9 +67,14 @@ It is reachable only from the computer it runs on.
 ```
 python tripwatch.py add "Cape Town" --trip long-weekend --category business-flights --long-haul
 python tripwatch.py add "Lima" --trip one-week --category luxury-trip --travellers 2 --from 2027-09-01 --to 2027-09-30
+python tripwatch.py add "Tokyo" --trip two-weeks --category business-flights --long-haul --airline oneworld
 python tripwatch.py add "Copenhagen" --trip weekend --category hotel-5-star --hotels "Hotel A; Hotel B"
 python tripwatch.py list | pause ID | resume ID | remove ID
 ```
+
+**One airline or alliance:** choose it in the sentence, or use `--airline`. Give one alliance (oneworld, Star Alliance,
+SkyTeam), or one or more airlines by name or two-character code (`BA, Iberia`). "Normal" is then worked out from those fares
+alone. An alert says so if a flight in the itinerary is sold by another airline.
 
 ## When scans run
 - GitHub wakes daily at 05:17 UTC (it can start late when GitHub is busy) and scans each watch that is due.

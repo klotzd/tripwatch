@@ -9,6 +9,7 @@ on:
       long_haul: { description: "Long haul (overnight outbound)", type: boolean, default: false }
       direct: { description: "Direct flights only", type: boolean, default: false }
       origin: { description: "From (blank = London)", required: false }
+      airlines: { description: "Airlines or one alliance, e.g. BA, Iberia or oneworld (blank = any)", required: false }
       travellers: { description: "Travellers", default: "1" }
       hotels: { description: "Specific hotels, separated by ; (optional)", required: false }
       dates: { description: "Only between, e.g. 2027-03-01 2027-06-30 (optional)", required: false }
@@ -42,6 +43,7 @@ jobs:
           LONG: ${{ inputs.long_haul }}
           DIRECT: ${{ inputs.direct }}
           ORIGIN: ${{ inputs.origin }}
+          AIRLINES: ${{ inputs.airlines }}
           PAX: ${{ inputs.travellers }}
           HOTELS: ${{ inputs.hotels }}
           DATES: ${{ inputs.dates }}
@@ -61,6 +63,7 @@ jobs:
           if [ "$LONG" = true ]; then args+=(--long-haul); fi
           if [ "$DIRECT" = true ]; then args+=(--direct); fi
           if [ -n "$ORIGIN" ]; then args+=("--origin=$ORIGIN"); fi
+          if [ -n "$AIRLINES" ]; then args+=("--airline=$AIRLINES"); fi
           if [ -n "$HOTELS" ]; then args+=("--hotels=$HOTELS"); fi
           if [ -n "$DATES" ]; then read -r a b <<< "$DATES"; args+=("--from=$a" "--to=$b"); fi
           python tripwatch.py add "${args[@]}" "${alerts[@]}" -- "$DEST"

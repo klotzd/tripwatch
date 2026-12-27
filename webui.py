@@ -8,10 +8,10 @@ import json, re, shutil, subprocess, tempfile, threading, time, webbrowser, os
 from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from tripwatch import App, SerpApi, Fake, DataError, DAYS, HERE, D, set_alerts
+from tripwatch import App, SerpApi, Fake, DataError, DAYS, HERE, D, set_alerts, parse_airlines, airline_label, AIRLINES, ALLIANCES
 
 LOCK = threading.RLock()
-FIELDS = ("destination", "trip", "category", "origin", "long_haul", "direct", "travellers", "hotel_names",
+FIELDS = ("destination", "trip", "category", "origin", "airlines", "long_haul", "direct", "travellers", "hotel_names",
           "from", "to", "every_days", "min_discount", "min_saving", "target_price", "target_only")
 
 
@@ -65,7 +65,7 @@ class Backend:
             return dict(mode="demo" if self.demo else "connected" if self.connected else "local", sync_error=self.sync_error, unshared=self.unshared, today=a.today.isoformat(),
                         has_key=bool(os.environ.get("SERPAPI_KEY")) or self.demo, currency=a.s["currency"], origin=a.s["origin_label"],
                         every_days=a.s["every_days"], summary_day=a.s.get("summary_day", ""), used=a.db.used(a.today), cap=a.s["monthly_call_cap"], monthly=round(a.monthly()),
-                        trips=list(a.trips), categories=[dict(id=k, cabin=c.get("cabin"), hotel=c.get("hotel_class")) for k, c in a.cats.items()],
+                        trips=list(a.trips), airlines=[*ALLIANCES.values(), *sorted(f"{n} ({c})" for c, n in AIRLINES.items())], categories=[dict(id=k, cabin=c.get("cabin"), hotel=c.get("hotel_class")) for k, c in a.cats.items()],
                         watches=shown, alerts=alerts)
         finally: a.db.c.close()
 
@@ -80,7 +80,7 @@ class Backend:
 
     def describe(self, a, w):
         r = a.rules(w)
-        return dict(rules={k: r[k] for k in ("days", "depart", "return", "max_stops", "max_outbound_hours", "cabin", "hotel_class", "min_discount", "min_saving")},
+        return dict(airline=airline_label(w), rules={k: r[k] for k in ("days", "depart", "return", "max_stops", "max_outbound_hours", "cabin", "hotel_class", "min_discount", "min_saving")},
                     cost=a.cost(w), monthly=round(a.cost(w) * 30.4 / a.every(w)), every_days=a.every(w))
 
     def watch(self, a, w, stamp):
@@ -117,6 +117,7 @@ class Backend:
         try:
             w = {"travellers": 1, **self.clean(b)}
             if w.get("trip") not in a.trips or w.get("category") not in a.cats: raise Problem("Choose a trip type and a category.")
+            w["airlines"] = parse_airlines(w.get("airlines"))
             return self.describe(a, w)
         except ValueError: raise Problem("Dates must be real calendar dates.") from None
         finally: a.db.c.close()
@@ -176,7 +177,7 @@ def seed(root):
     a = App(src, root, t - timedelta(42))
     a.add("Cape Town", "long-weekend", "business-flights", long_haul=True)
     a.add("Kyoto", "two-weeks", "standard-trip", long_haul=True, travellers=2, target_price=1700)
-    a.add("Copenhagen", "weekend", "economy-flights")
+    a.add("Copenhagen", "weekend", "economy-flights", airlines="SAS")
     a.db.c.close()
     for k in range(6, -1, -1):
         src.deals, src.level = (deals if k == 0 else set()), 1 + .02 * (k % 3)

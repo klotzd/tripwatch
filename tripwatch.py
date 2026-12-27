@@ -33,6 +33,36 @@ def typical(rows, dep):
     return min(map(statistics.median, sides))
 
 
+ALLIANCES = {"ONEWORLD": "oneworld", "STAR_ALLIANCE": "Star Alliance", "SKYTEAM": "SkyTeam"}
+# Names people can type. Any other airline works by its two-character code.
+AIRLINES = {"BA": "British Airways", "IB": "Iberia", "AA": "American Airlines", "AY": "Finnair", "CX": "Cathay Pacific", "QF": "Qantas", "QR": "Qatar Airways",
+    "JL": "Japan Airlines", "MH": "Malaysia Airlines", "AT": "Royal Air Maroc", "RJ": "Royal Jordanian", "UL": "SriLankan Airlines", "AS": "Alaska Airlines",
+    "LH": "Lufthansa", "LX": "Swiss", "OS": "Austrian", "SN": "Brussels Airlines", "UA": "United", "AC": "Air Canada", "SQ": "Singapore Airlines",
+    "TK": "Turkish Airlines", "TP": "TAP Air Portugal", "NH": "ANA", "A3": "Aegean", "LO": "LOT", "ET": "Ethiopian Airlines", "TG": "Thai Airways",
+    "NZ": "Air New Zealand", "AI": "Air India", "AV": "Avianca", "CM": "Copa", "AF": "Air France", "KL": "KLM", "DL": "Delta", "AZ": "ITA Airways",
+    "SK": "SAS", "UX": "Air Europa", "KE": "Korean Air", "VS": "Virgin Atlantic", "AM": "Aeromexico", "AR": "Aerolineas Argentinas", "EK": "Emirates",
+    "EY": "Etihad", "LA": "LATAM", "EI": "Aer Lingus", "B6": "JetBlue", "DY": "Norwegian", "U2": "easyJet", "FR": "Ryanair", "VY": "Vueling",
+    "W6": "Wizz Air", "LS": "Jet2"}
+
+
+def parse_airlines(text):
+    """'BA, Iberia' or 'oneworld' -> codes the search understands. Empty, or 'any airline', means no filter."""
+    plain = lambda t: re.sub(r"[^a-z0-9]", "", t.lower())
+    names = {plain(n): c for d in (AIRLINES, ALLIANCES) for c, n in d.items()} | {"staralliance": "STAR_ALLIANCE", "star": "STAR_ALLIANCE"}
+    out = []
+    for part in text if isinstance(text, list) else re.split(r"[,;]", text or ""):
+        part = re.sub(r"\(.*?\)", "", part).strip()
+        if plain(part) in ("", "any", "anyairline"): continue
+        code = names.get(plain(part)) or (part.upper() if part.upper() in ALLIANCES or re.fullmatch(r"(?=.*[A-Z])[A-Z0-9]{2}", part.upper()) else None)
+        if not code: raise SystemExit(f"Airline not recognised: '{part}'. Use its two-character code, such as BA, or an alliance.")
+        if code not in out: out.append(code)
+    if len(out) > 1 and any(c in ALLIANCES for c in out): raise SystemExit("Choose one alliance, or one or more airlines, not both.")
+    return out
+
+
+def airline_label(w): return " or ".join({**AIRLINES, **ALLIANCES}.get(c, c) for c in w.get("airlines") or [])
+
+
 class BudgetReached(Exception): pass
 class DataError(Exception): pass
 
@@ -157,12 +187,15 @@ class App:
                 try: D(opt[k])
                 except ValueError: raise SystemExit(f"'{opt[k]}' is not a YYYY-MM-DD date")
         w = {"destination": dest.strip(), "trip": trip, "category": cat, **{k: v for k, v in opt.items() if v or (k == "min_saving" and v == 0)}}
+        w["airlines"] = parse_airlines(w.get("airlines"))
+        if not w["airlines"]: del w["airlines"]
+        elif not self.cats[cat].get("cabin"): raise SystemExit("An airline can only be chosen for a category that includes flights.")
         if not w["destination"]: raise SystemExit("Enter a destination.")
         w.setdefault("travellers", 1)
         check_alerts(w)
-        same = lambda x: {k: x.get(k) for k in ("destination", "trip", "category", "origin", "long_haul", "direct", "travellers", "from", "to", "hotel_names")}
+        same = lambda x: {k: x.get(k) for k in ("destination", "trip", "category", "origin", "long_haul", "direct", "travellers", "from", "to", "hotel_names", "airlines")}
         if any(same(x) == same(w) for x in self.watches): raise SystemExit("That watch already exists. To change when it alerts you, use Alert settings on the watch.")
-        base = re.sub(r"[^a-z0-9]+", "-", f"{dest} {trip} {cat}".lower()).strip("-"); i, n = base, 2
+        base = re.sub(r"[^a-z0-9]+", "-", f"{dest} {trip} {cat} {airline_label(w)}".lower()).strip("-"); i, n = base, 2
         while any(x["id"] == i for x in self.watches): i, n = f"{base}-{n}", n + 1
         w = {"id": i, **w, "status": "active", "added": self.today.isoformat()}
         if self.window(w)[0] > self.window(w)[1]: raise SystemExit("That date window contains no dates to scan.")
@@ -206,9 +239,11 @@ class App:
     # -------------------------------------------------------------- fetching
     def series(self, w):
         r = self.rules(w)
-        f = "|".join(["F", w.get("origin_id", ""), w.get("dest_id", ""), r["cabin"] or "", str(r["max_stops"]), self.s["currency"]])
+        f = "|".join(["F", w.get("origin_id", ""), w.get("dest_id", ""), r["cabin"] or "", str(r["max_stops"]), self.s["currency"], *w.get("airlines", [])])
         ad = min(w["travellers"], 2)
         return f, {h["name"]: f"H|{h['token']}|{ad}|{self.s['currency']}" for h in w.get("hotels", [])}
+
+    def carrier(self, w): return {"include_airlines": ",".join(w["airlines"])} if w.get("airlines") else {}
 
     def once(self, req):
         k = json.dumps(req, sort_keys=True)
@@ -230,7 +265,7 @@ class App:
                     out = self.once(dict(engine="google_flights_calendar", departure_id=w["origin_id"], arrival_id=w["dest_id"],
                         type=1, round_trip_days=days, date_range_start=x.isoformat(), date_range_end=y.isoformat(),
                         travel_class=CABIN[r["cabin"]], stops=r["max_stops"] + 1, adults=1,
-                        currency=self.s["currency"], gl=self.s["country"], hl="en"))
+                        currency=self.s["currency"], gl=self.s["country"], hl="en", **self.carrier(w)))
                     for q in (out or {}).get("prices", []):
                         if q.get("price") and q.get("return_date"): put(fs, q["outbound_date"], q["return_date"], q["price"])
                     x = y + timedelta(1)
@@ -312,7 +347,7 @@ class App:
         if r["cabin"]:
             o = self.call(engine="google_flights", departure_id=w["origin_id"], arrival_id=w["dest_id"], type=1,
                 outbound_date=x["out"], return_date=x["back"], travel_class=CABIN[r["cabin"]], stops=r["max_stops"] + 1,
-                adults=1, currency=self.s["currency"], gl=self.s["country"], hl="en")
+                adults=1, currency=self.s["currency"], gl=self.s["country"], hl="en", **self.carrier(w))
             its = [i for i in o.get("best_flights", []) + o.get("other_flights", []) if i.get("price")]
             fit = [i for i in its if i.get("total_duration", 0) <= r["max_outbound_hours"] * 60]
             if not fit: return False, "no fare within the journey-time limit" if its else "fare no longer returned", None
@@ -322,6 +357,8 @@ class App:
             legs = i.get("flights", []); m = i.get("total_duration", 0)
             det.append(f"Flight {money(i['price'], self.s)}pp: {', '.join(dict.fromkeys(l.get('airline', '?') for l in legs))}, "
                        f"{['direct', '1 stop'][len(legs) - 1] if len(legs) < 3 else f'{len(legs) - 1} stops'}, {m // 60}h{m % 60:02d} outbound")
+            other = [l["airline"] for l in legs if w.get("airlines") and w["airlines"][0] not in ALLIANCES and l.get("airline") and l.get("flight_number", "")[:2] not in w["airlines"]]
+            if other: det.append(f"Check before booking: includes a flight sold by {', '.join(dict.fromkeys(other))}")
             det.append(f"Google's typical range: {money(rng[0], self.s)}–{money(rng[1], self.s)}" if rng else "Google gave no typical range for this fare")
             link = (o.get("search_metadata") or {}).get("google_flights_url")
             if link: det.append(f"[Open in Google Flights]({link})")
@@ -385,7 +422,7 @@ class App:
             L = []
             for w, x, det in alerts:
                 L += [f"## {self.headline(w, x)}",
-                      f"{D(x['out']):%a %d %b %Y} to {D(x['back']):%a %d %b %Y} · {w['trip']} · {w['category']}", ""] + [f"- {d}" for d in det]
+                      f"{D(x['out']):%a %d %b %Y} to {D(x['back']):%a %d %b %Y} · {w['trip']} · {w['category']}{' · ' + airline_label(w) if w.get('airlines') else ''}", ""] + [f"- {d}" for d in det]
                 if x["normal"]: L.append(f"- Normal is c. {money(x['normal'], self.s)} per person")
                 L.append("- Too few comparable dates to say what is normal" if not x["normal"] else f"- Baseline: {x['kind']}, {x['n']} comparable prices" + ("" if x["kind"] == "established" else
                          ". **Provisional:** compared only with other dates seen today, not with price history")); L.append("")
@@ -415,7 +452,7 @@ class App:
         if not live or (self.db.mail(since, "summary") and not force): return
         L, heads, wrong = ["Prices per person, from each watch's last scan. They are not re-checked live, so confirm before booking.", ""], [], dict(problems)
         for w in live:
-            L += [f"## {w['destination']}: {w['trip'].replace('-', ' ')}, {w['category'].replace('-', ' ')}", ""]
+            L += [f"## {w['destination']}: {w['trip'].replace('-', ' ')}, {w['category'].replace('-', ' ')}{', ' + airline_label(w) if w.get('airlines') else ''}", ""]
             ls, = self.db.c.execute("select max(day) from scans where watch=? and note='ok'", (w["id"],)).fetchone()
             xs = [x for x in self.latest(w, ls) if x["out"] >= self.today.isoformat()]
             if w["id"] in wrong: L += [f"**Last scan failed:** {wrong[w['id']]}", ""]
@@ -511,9 +548,9 @@ class Fake:
             a, b = D(p["date_range_start"]), D(p["date_range_end"])
             assert (b - a).days < 200
             ds = [a + timedelta(i) for i in range((b - a).days + 1)]
-            return {"prices": [{"outbound_date": d.isoformat(), "return_date": (d + timedelta(p["round_trip_days"])).isoformat(), "price": self.fare(d.isoformat(), p["travel_class"], p["arrival_id"])} for d in ds]}
+            return {"prices": [{"outbound_date": d.isoformat(), "return_date": (d + timedelta(p["round_trip_days"])).isoformat(), "price": self.fare(d.isoformat(), p["travel_class"], p["arrival_id"]) + 40 * ("include_airlines" in p)} for d in ds]}
         if e == "google_flights":
-            f = round(self.fare(p["outbound_date"], p["travel_class"], p["arrival_id"]) * self.live)
+            f = round((self.fare(p["outbound_date"], p["travel_class"], p["arrival_id"]) + 40 * ("include_airlines" in p)) * self.live)
             return {"best_flights": [{"price": round(f * .8), "total_duration": 2400, "flights": [{"airline": "Too Slow Air"}] * 2},
                                      {"price": f, "total_duration": 1010, "flights": [{"airline": "Demo Air"}] * 2}],
                     "price_insights": {"typical_price_range": [2600, 4600]}}
@@ -541,6 +578,7 @@ def main():
     P = argparse.ArgumentParser(description="Watch trips for prices materially below normal."); S = P.add_subparsers(dest="cmd", required=True)
     p = S.add_parser("add"); p.add_argument("destination"); p.add_argument("--trip", required=True); p.add_argument("--category", required=True)
     p.add_argument("--origin", help="city name or airport code; default London"); p.add_argument("--long-haul", action="store_true")
+    p.add_argument("--airline", default="", help="airlines or one alliance, e.g. \"BA, Iberia\" or oneworld")
     p.add_argument("--direct", action="store_true"); p.add_argument("--travellers", type=int, default=1, choices=range(1, 10))
     p.add_argument("--hotels", default="", help="names separated by ;"); p.add_argument("--from", dest="from_"); p.add_argument("--to")
     p.add_argument("--every", type=int, choices=(1, 3, 7, 14), help="days between scans; default 7")
@@ -561,7 +599,7 @@ def main():
         import webui; return webui.serve(n.port, n.demo, not n.no_browser)
     app = App(SerpApi(os.environ.get("SERPAPI_KEY")) if n.cmd == "scan" else None)
     if n.cmd == "add":
-        w = app.add(n.destination, n.trip, n.category, origin=n.origin, long_haul=n.long_haul, direct=n.direct, travellers=n.travellers, every_days=n.every, target_price=n.target, target_only=n.target_only,
+        w = app.add(n.destination, n.trip, n.category, origin=n.origin, airlines=n.airline, long_haul=n.long_haul, direct=n.direct, travellers=n.travellers, every_days=n.every, target_price=n.target, target_only=n.target_only,
                     min_discount=n.below / 100 if n.below is not None else None, min_saving=n.saving,
                     hotel_names=[h.strip() for h in n.hotels.split(";") if h.strip()], **{"from": n.from_, "to": n.to})
         print(f"Logged {w['id']}\n{app.cost(w)} calls per scan. All active watches: c. {app.monthly():.0f} of {app.s['monthly_call_cap']} calls a month.")

@@ -78,6 +78,22 @@ class T(unittest.TestCase):
             with self.assertRaises(SystemExit): be.change(dict(id=i, action="alerts", **bad))
         w = dict(a.watches[0], min_discount=.4, min_saving=10.0); set_alerts(w, min_discount=.2); self.assertEqual((w["min_discount"], w["min_saving"]), (.2, 10.0))
         self.a = App(Fake(), self.t.name, T0); self.assertEqual(self.a.add("X", "weekend", "economy-flights", min_saving=0)["min_saving"], 0)
+    def test_airline_names_and_codes(self):
+        self.app(Fake())
+        from tripwatch import parse_airlines as p
+        for t, want in (("BA", ["BA"]), ("british airways (BA), iberia", ["BA", "IB"]), ("oneworld", ["ONEWORLD"]), ("Star Alliance", ["STAR_ALLIANCE"]), ("a3; zz", ["A3", "ZZ"]), ("", []), ("Any airline", []), (None, [])):
+            self.assertEqual(p(t), want)
+        for bad in ("Britsh", "oneworld, BA", "42"): self.assertRaises(SystemExit, p, bad)
+    def test_airline_filter_reaches_every_flight_search(self):
+        seen = []
+        class Spy(Fake):
+            def get(self, **q): seen.append(q); return super().get(**q)
+        a = self.app(Spy(["2027-04-15"])); add = lambda **k: a.add("Cape Town", "long-weekend", "business-flights", long_haul=True, **k)
+        add(airlines="oneworld"); add(); self.assertRaises(SystemExit, add, airlines="oneworld"); al, pr = a.scan(); self.assertEqual((len(al), pr), (2, []))
+        for e in ("google_flights_calendar", "google_flights"):
+            self.assertEqual({q.get("include_airlines") for q in seen if q["engine"] == e}, {"ONEWORLD", None})
+        best = lambda w: a.assess(w)[0]["total"]; self.assertEqual(best(a.watches[0]) - best(a.watches[1]), 40)      # histories kept apart
+        self.assertIn("oneworld", a.watches[0]["id"]); self.assertRaises(SystemExit, a.add, "Lima", "weekend", "hotel-5-star", airlines="BA")
     def test_target_only_ignores_discounts(self):
         self.assertEqual(self.ba(Fake(["2027-04-15"]), target_price=500, target_only=True).scan()[0], [])
         self.assertRaises(SystemExit, self.a.add, "X", "weekend", "economy-flights", target_only=True)
