@@ -22,13 +22,19 @@ def listed(names):
     names = list(names); return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
 
 
+def slug(url):
+    """owner/repository of a github.com address, or None."""
+    m = re.fullmatch(r"(?:https://(?:[^@/]+@)?github\.com/|git@github\.com:|ssh://git@github\.com/)([\w.-]+/[\w.-]+?)(?:\.git)?/?", url.strip())
+    return m and m[1]
+
+
 class Backend:
     def __init__(self, demo=False, root=HERE, private=None):
         self.demo, self.root, self.cache, self.pulled, self.sync_error = demo, Path(root), {}, 0, ""
         code, url = (1, "") if demo or not (self.root / ".git").exists() else self.run("git", "remote", "get-url", "origin", check=False)
-        m = re.search(r"github\.com[:/]([\w.-]+/[\w.-]+?)(\.git)?/?$", url); self.repo = m and m[1]
-        if private is None and self.repo: private = self.run("gh", "api", f"repos/{self.repo}", "--jq", ".private", check=False)[1] == "true"
-        self.connected = code == 0 and bool(private)          # never push trips unless GitHub confirms the repository is private
+        self.repo, self.told = slug(url), private
+        private = code == 0 and self.is_private()
+        self.connected = private                              # never push trips unless GitHub confirms the repository is private
         self.unshared = code == 0 and not private
 
     def run(self, *cmd, check=True):
@@ -43,15 +49,33 @@ class Backend:
 
     def app(self, source=None): return App(source, self.root)
 
+    def is_private(self):
+        if self.told is not None: return self.told            # set by the tests only
+        return bool(self.repo) and self.run("gh", "api", f"repos/{self.repo}", "--jq", ".private", check=False)[1] == "true"
+
+    def branch(self):
+        """The branch of 'origin' to sync with. Refuses if git is set up to send 'origin' anywhere but the repository that was checked."""
+        same = lambda u: slug(u) or u
+        fetch, push = (self.run("git", "remote", "get-url", *o, "--all", "origin")[1].split() for o in ((), ("--push",)))
+        if len(fetch) != 1 or len(push) != 1 or same(fetch[0]) != same(push[0]) or self.repo and slug(push[0]) != self.repo:
+            raise Problem("Nothing was sent: git's 'origin' no longer points to the one private repository this page started with. Check it with: git remote -v")
+        name = self.run("git", "symbolic-ref", "--short", "HEAD")[1]
+        up = self.run("git", "config", f"branch.{name}.merge", check=False)[1]
+        return up.removeprefix("refs/heads/") if up and self.run("git", "config", f"branch.{name}.remote", check=False)[1] == "origin" else name
+
     def pull(self, force=False):
         if not self.connected or (not force and time.time() - self.pulled < 60): return
-        self.run("git", "pull", "-q", "--rebase", "--autostash"); self.pulled, self.sync_error = time.time(), ""
+        self.run("git", "pull", "-q", "--rebase", "--autostash", "origin", self.branch()); self.pulled, self.sync_error = time.time(), ""
 
     def push(self, message):
         if not self.connected: return
+        to = self.branch()
+        if not self.is_private(): raise Problem("Saved on this computer but not sent: GitHub did not confirm that the repository is still private.")
         self.run("git", "add", "-f", "watches.json")
         if self.run("git", "diff", "--cached", "--quiet", check=False)[0]:
-            self.run("git", "commit", "-qm", message, "--", "watches.json"); self.run("git", "push", "-q")
+            self.run("git", "commit", "-qm", message, "--", "watches.json")
+        # Named in full, so no other git setting can redirect it. Also sends anything an earlier failure left behind.
+        self.run("git", "push", "-q", "origin", f"HEAD:refs/heads/{to}")
 
     # ----------------------------------------------------------------- read
     def state(self):
@@ -62,9 +86,10 @@ class Backend:
             wm, db = a.wfile.stat().st_mtime_ns if a.wfile.exists() else 0, (self.root / "prices.sqlite").stat().st_mtime_ns
             alerts = [dict(day=d, watch=w, out=o, back=b, item=i, total=t, normal=n, kind=k, detail=json.loads(x or "[]"),
                            destination=next((v["destination"] for v in a.watches if v["id"] == w), w), group=next((v.get("group") for v in a.watches if v["id"] == w), None))
-                      for d, w, o, b, i, t, n, k, x in a.db.c.execute("select * from alerts where day>=? order by rowid desc limit 20", ((a.today - timedelta(60)).isoformat(),))
+                      for d, w, o, b, i, t, n, k, x in a.db.c.execute("select day,watch,d1,d2,item,total,normal,kind,detail from alerts where day>=? order by rowid desc limit 20", ((a.today - timedelta(60)).isoformat(),))
                       if o >= a.today.isoformat()]
-            shown = [self.watch(a, w, (wm, db)) for w in a.watches]
+            mixed = {g: a.mixed(ws) for g, ws in a.by_group(a.watches) if g}
+            shown = [{**self.watch(a, w, (wm, db)), "mixed": mixed.get(w.get("group"), False)} for w in a.watches]
             alerts = self.current(alerts, shown)
             return dict(mode="demo" if self.demo else "connected" if self.connected else "local", sync_error=self.sync_error, unshared=self.unshared, today=a.today.isoformat(),
                         has_key=bool(os.environ.get("SERPAPI_KEY")) or self.demo, currency=a.s["currency"], origin=a.s["origin_label"],
@@ -75,16 +100,18 @@ class Backend:
 
     @staticmethod
     def current(alerts, watches):
-        """Newest alert for each set of dates, only while the latest scan still shows about that price and it still meets your settings."""
+        """Newest alert for each set of dates, only while the latest scan still shows about that price and it still meets your settings.
+        "stale" says why an alert should not be relied on, if the watch has since failed or missed a scan."""
+        by = {w["id"]: w for w in watches}
         live, out = {(w["id"], x["out"]): x["total"] for w in watches if w["status"] == "active" for x in w["prices"] if x["hit"]}, []
         for x in alerts:
             same = any(y["watch"] == x["watch"] and abs((D(y["out"]) - D(x["out"])).days) <= 7 for y in out)
-            if not same and live.get((x["watch"], x["out"]), 1e9) <= x["total"] * 1.05: out.append(x)
+            if not same and live.get((x["watch"], x["out"]), 1e9) <= x["total"] * 1.05: out.append({**x, "stale": by[x["watch"]].get("stale", ""), "last_ok": by[x["watch"]].get("last_ok")})
         return sorted(out, key=lambda x: x["total"] / (x["normal"] or x["total"]))
 
     def describe(self, a, w):
         r = a.rules(w)
-        return dict(airline=airline_label(w), rules={k: r[k] for k in ("days", "depart", "return", "max_stops", "max_outbound_hours", "cabin", "hotel_class", "min_discount", "min_saving")},
+        return dict(airline=airline_label(w), covers=a.covers(w), unchecked=a.unchecked(w), hint=a.hint(w), rules={k: r[k] for k in ("days", "depart", "return", "max_stops", "max_outbound_hours", "cabin", "hotel_class", "min_discount", "min_saving")},
                     cost=a.cost(w), monthly=round(a.cost(w) * 30.4 / a.every(w)), every_days=a.every(w))
 
     def watch(self, a, w, stamp):
@@ -99,9 +126,13 @@ class Backend:
                                     kind=x["kind"], item=x["item"]) for x in sorted(best.values(), key=lambda x: x["out"]) if x["out"] >= a.today.isoformat()]
         n, = a.db.c.execute("select count(distinct day) from scans where watch=? and note='ok'", (w["id"],)).fetchone()
         due = max(a.today, D(ls) + timedelta(a.every(w))).isoformat() if ls else a.today.isoformat()
+        error = last[1] if last and last[1] != "ok" else ""
+        stale = "The last scan failed" if error else f"No scan since {D(ls):%d %b}" if ls and (a.today - D(ls)).days > a.every(w) + 1 else ""
+        bad = a.db.c.execute("select reason,count(*) from rejected where watch=? and day=? group by reason order by 2 desc", (w["id"], ls)).fetchall() if ls else []
+        checks = f"{sum(n for _, n in bad)} low prices failed the live check at the last scan. Main reason: {bad[0][0]}." if bad else ""
         return {**{k: w.get(k) for k in ("id", "status", "destination", "group", "trip", "category", "long_haul", "direct", "travellers", "from", "to", "origin", "target_price", "target_only", "min_discount", "min_saving", "dest_resolved", "origin_resolved")},
-                **self.describe(a, w), "defaults": {k: a.cats[w["category"]][k] for k in ("min_discount", "min_saving")}, "hotels": [h["name"] for h in w.get("hotels", [])], "ended": a.window(w)[0] > a.window(w)[1], "last_ok": ls, "scans": n, "due": due,
-                "error": last[1] if last and last[1] != "ok" else "", "prices": self.cache[key]}
+                **self.describe(a, w), "defaults": {k: a.cats[w["category"]][k] for k in ("min_discount", "min_saving")}, "hotels": [h["name"] for h in w.get("hotels", [])], "ended": not a.feasible(w), "stale": stale, "checks": checks, "last_ok": ls, "scans": n, "due": due,
+                "error": error, "prices": self.cache[key]}
 
     # ---------------------------------------------------------------- write
     def clean(self, b):
@@ -121,7 +152,7 @@ class Backend:
         try:
             w = {"travellers": 1, **self.clean(b)}
             if w.get("trip") not in a.trips or w.get("category") not in a.cats: raise Problem("Choose a trip type and a category.")
-            w["airlines"] = parse_airlines(w.get("airlines"))
+            w["airlines"] = parse_airlines(w.get("airlines")); a.check_dates(w)
             d, n = self.describe(a, w), max(1, len(self.names(b)))
             return {**d, "count": n, "monthly": d["monthly"] * n}
         except ValueError: raise Problem("Dates must be real calendar dates.") from None
@@ -164,7 +195,7 @@ class Backend:
         if self.connected:
             # A new watch triggers a scan of everything due: GitHub keeps only one queued run, so
             # runs for single watches could replace each other when several are added quickly.
-            self.run("gh", "workflow", "run", "scan.yml", *(["-R", self.repo] if self.repo else []), *([] if b.get("all_due") else ["-f", f"watch={b['id']}"]))
+            self.run("gh", "workflow", "run", "scan.yml", "--ref", self.branch(), *(["-R", self.repo] if self.repo else []), *([] if b.get("all_due") else ["-f", f"watch={b['id']}"]))
             return dict(message="Scan started on GitHub. Prices usually appear here within a few minutes.")
         if not self.demo and not os.environ.get("SERPAPI_KEY"): raise Problem("Set SERPAPI_KEY before starting this page, or connect the folder to GitHub.")
         a = self.app(demo_source() if self.demo else SerpApi(os.environ["SERPAPI_KEY"]))

@@ -14,7 +14,8 @@ jobs:
       - name: Only run in a private copy
         id: guard
         run: |
-          if [ "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" = true ]; then echo "ok=true" >> "$GITHUB_OUTPUT"
+          private=$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)      # a failed lookup fails the run, so it is noticed
+          if [ "$private" = true ]; then echo "ok=true" >> "$GITHUB_OUTPUT"
           else echo "::notice::This repository is public, so nothing is scanned or saved here. Set up a private copy: see README.md."; fi
         env: { GH_TOKEN: "${{ github.token }}" }
       - uses: actions/checkout@v4

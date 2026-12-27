@@ -40,7 +40,8 @@ not in the public repository, so they are not touched. If you edit `presets.toml
 
 Each email is a GitHub issue assigned to you. If none arrive, check that email is ticked for *Participating, @mentions
 and custom* at https://github.com/settings/notifications. You can choose the address there too. An email that fails to
-send is retried on the next run for up to a week, and a failed scan shows as a failed run.
+send is retried on the next run for up to a week, and a failed scan shows as a failed run. Results are saved before anything
+is sent, so a run that breaks off cannot lose an alert. In rare cases the same email can arrive twice.
 
 ## When each watch alerts you
 Every watch starts with its category's thresholds from `presets.toml`. Change them for one watch when adding it, or later
@@ -53,7 +54,7 @@ Anything you leave out is unchanged. The page updates at once; emails use the ne
 
 ### Target prices
 A target is per person, for the whole trip. Reaching it sends one alert for the cheapest date, repeated within
-30 days only if the price falls a further 5%. Use *Only alert at my target price* to ignore discounts.
+30 days only if the price falls a further 5%. Another date that is also well below normal can still alert, as a discount. Use *Only alert at my target price* to ignore discounts.
 
 ## Add a watch
 **On the page:** `python tripwatch.py ui`, choose *Add a search*, fill in the sentence and press *Start watching*. *Current searches*
@@ -77,7 +78,8 @@ destination* and name the group, or in a terminal:
 ```
 python tripwatch.py add "Lisbon" "Rome" "Porto" --group "Spring weekend" --trip weekend --category economy-flights
 ```
-The page and the weekly summary rank a group's destinations by price, and each group's alerts come in their own email. Each
+The page and the weekly summary rank a group's destinations by price if the searches price the same thing. If not (say, a
+flight and a hotel), they are listed with what each one covers and are not ranked. Also, each group's alerts come in their own email. Each
 destination is a separate search, so three destinations use three times the lookups. To add one later, use *Add a
 destination* on the group. To move an existing search, use its *Settings*.
 
@@ -93,6 +95,7 @@ alone. An alert says so if a flight in the itinerary is sold by another airline.
   `SERPAPI_KEY` set in the terminal that starts the page.
 
 - *Scan now* (or `scan --watch ID`) always fetches new prices, so each press uses lookups.
+- These, and the live re-check before every alert, also bypass SerpApi's one-hour cache.
 - Each watch gets up to 5 live re-checks per scan, however many watches are due. Change `max_checks_per_watch` in `presets.toml`.
 
 ## Change what the words mean
@@ -110,15 +113,22 @@ The median is taken separately for earlier and later departures and the lower on
 looking cheap just because August is dear. The cost: genuine deals inside short peaks, such as Christmas, are under-reported.
 
 A below-normal alert needs both the minimum discount and the minimum saving. A target price ignores both.
-Either way, the exact dates are re-priced live before you are emailed. If your dates are limited, prices up to 60 days
+Either way, the exact dates are re-priced live before you are emailed. A reply with a missing price, journey time or flight
+details never alerts. On the page, a deal moves to *Earlier deals* if its search has since failed or missed a scan. If your dates are limited, prices up to 60 days
 either side are also fetched for comparison.
 
 ## Files
 `watches.json` your list · `resolved.json` cities and hotels it matched · `presets.toml` definitions · `prices.sqlite` price history · `STATUS.md` latest position,
 calls used, rejected candidates · `save.sh` and `edit.sh` save scan results and list changes on GitHub · `tests.py` offline tests · `python tripwatch.py demo` sample emails, synthetic prices · `webui.py` and `ui.html` the page
 
+## Tests
+`python tests.py` runs offline. GitHub runs it on Python 3.11, 3.12 and 3.13 for every code change and pull request.
+
 ## Known limits
+- Without `--long-haul`, most trip types ignore outbound journeys over a few hours, so distant places find nothing. The page warns you.
 - Fares are priced for one adult. Seats for a larger party are not checked.
+- The page sends your list only to the private repository in `origin`, and checks that it is still private each time. A
+  `git push` you type yourself has no such check.
 - "Business" is the cabin searched. Check for mixed-cabin legs before booking.
 - Only the outbound journey time is checked. Check the return.
 - Hotels are up to three pinned properties, not the whole market. Check the choice in `STATUS.md`.

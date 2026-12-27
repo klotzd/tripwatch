@@ -226,6 +226,112 @@ class T(unittest.TestCase):
         self.assertEqual([p.wait(120) for p in ps], [0] * 5); self.assertEqual(sorted(w["destination"] for w in json.loads(g("show", "main:watches.json", d=r))), towns)
         self.assertIn("prices.sqlite", g("ls-tree", "--name-only", "main", d=r))
         self.assertEqual(subprocess.run(["bash", "edit.sh", "true"], cwd=t / "Rome", env={**env, "GITHUB_ACTIONS": ""}, capture_output=True).returncode, 1)   # never on your own computer
+    def test_bad_supplier_replies_never_alert_and_never_stop_other_watches(self):
+        flight = dict(price=100, total_duration=600, flights=[{"airline": "X"}]); day = "2027-04-15"
+        bad = [{k: v for k, v in flight.items() if k != "total_duration"}, {**flight, "total_duration": "600"}, {**flight, "total_duration": 0}, {**flight, "flights": []},
+               {**flight, "price": -5}, {**flight, "price": float("nan")}, {**flight, "price": "100"}, {**flight, "flights": [{}] * 3}, "text"]
+        for i, b in enumerate(bad):
+            f = Fake([day]); g = f.get; f.get = lambda **p: {"best_flights": [b]} if p["engine"] == "google_flights" else g(**p)
+            a = self.app(f); a.add(f"C{i}", "long-weekend", "business-flights", long_haul=True); self.assertEqual(a.scan(), ([], []), b)
+            self.assertTrue(a.db.c.execute("select 1 from rejected where watch=?", (a.watches[-1]["id"],)).fetchone())
+        for i, reply in enumerate(({}, {"prices": None}, {"prices": [{"price": 5, "return_date": "x"}]}, {"prices": ["a", 3]}, {"prices": [{"outbound_date": day, "return_date": "2027-04-19", "price": "£9"}]})):
+            f = Fake([day]); g = f.get; f.get = lambda **p: reply if p["engine"] == "google_flights_calendar" and "tokyo" in p["arrival_id"] else g(**p)
+            a = self.app(f, T0 + timedelta(i + 1)); a.watches.clear()
+            t, l = a.add_many(["Tokyo", "Lima"], "long-weekend", "business-flights", group="G", long_haul=True); al, pr = a.scan()
+            self.assertEqual(([w["id"] for w, _, _ in al], [p[0] for p in pr]), ([l["id"]], [t["id"]])); self.assertIn("could not be read", pr[0][1])
+    def test_alert_survives_a_crash_and_is_sent_once(self):
+        a = self.app(Fake(["2027-04-15"])); a.add("Lima", "long-weekend", "business-flights", long_haul=True); a.add("Oslo", "long-weekend", "business-flights", long_haul=True)
+        real = a.assess
+        def crash(w):
+            if w["destination"] == "Oslo": raise KeyboardInterrupt       # as when the machine is stopped
+            return real(w)
+        a.assess = crash; self.assertRaises(KeyboardInterrupt, a.scan)
+        a = self.app(Fake()); self.assertEqual((a.db.c.execute("select count(*) from alerts").fetchone()[0], a.db.mail(T0, "alert")), (1, []))
+        with unittest.mock.patch.dict(os.environ, GITHUB_REPOSITORY_OWNER="dom"), unittest.mock.patch("tripwatch.subprocess.run", return_value=unittest.mock.Mock(returncode=0)) as run: self.assertEqual((a.send(), a.send()), (0, 0))
+        self.assertEqual(run.call_count, 1); self.assertIn("Lima", run.call_args.args[0][4]); self.assertEqual(len(a.db.mail(T0, "alert")), 1)
+    def test_unexpected_error_in_one_watch_is_reported_and_isolated(self):
+        a = self.app(Fake(["2027-04-15"])); a.add_many(["Oslo", "Lima"], "long-weekend", "business-flights", group="G", long_haul=True); real = a.assess
+        a.assess = lambda w: 1 / 0 if w["destination"] == "Oslo" else real(w); al, pr = a.scan()
+        self.assertEqual(len(al), 1); self.assertIn("ZeroDivisionError", pr[0][1]); self.assertEqual(len(a.db.mail(T0, "alert")), 1)
+    def test_empty_refresh_clears_prices_but_a_failed_one_keeps_them(self):
+        self.ba(Fake()).scan(); count = lambda: self.a.db.c.execute("select count(*) from obs").fetchone()[0]; n = count()
+        def source(reply):
+            f = Fake(); g = f.get
+            def get(**p):
+                if "calendar" not in p["engine"]: return g(**p)
+                if isinstance(reply, Exception): raise reply
+                return reply
+            f.get = get; return f
+        for bad in (DataError("down"), {"oops": 1}):
+            a = self.app(source(bad)); self.assertEqual(len(a.scan(a.watches[0]["id"])[1]), 1); self.assertEqual(count(), n)
+        for empty in ({"prices": []}, {"error": "Google hasn't returned any results for this query."}):
+            a = self.app(source(empty)); self.assertIn("no prices were returned", a.scan(a.watches[0]["id"])[1][0][1]); self.assertEqual(count(), 0)
+            self.assertEqual(a.latest(a.watches[0], T0.isoformat()), []); a = self.app(Fake()); a.scan(a.watches[0]["id"]); self.assertEqual(count(), n)
+    def test_live_checks_and_scan_now_skip_the_suppliers_cache(self):
+        seen = []
+        class Spy(Fake):
+            def get(self, **q): seen.append((q["engine"], q.get("no_cache"))); return super().get(**q)
+        a = self.app(Spy(["2027-04-15"])); a.add("Lima", "long-weekend", "luxury-trip", long_haul=True); a.scan(); self.assertEqual({q for q in seen if "calendar" in q[0]}, {("google_flights_calendar", None), ("google_hotels_price_calendar", None)})
+        self.assertIn(("google_flights", "true"), seen); self.assertIn(("google_hotels", "true"), seen); seen.clear()
+        a = self.app(Spy()); a.scan(a.watches[0]["id"]); self.assertEqual({c for e, c in seen if "calendar" in e}, {"true"})
+    def test_target_is_announced_once_even_when_dates_are_also_deals(self):
+        a = self.ba(Fake(["2027-04-15", "2027-06-17"]), target_price=4000); al, _ = a.scan()
+        self.assertEqual([(x["out"], x["target"]) for _, x, _ in al], [("2027-04-15", True), ("2027-06-17", False)])
+        self.assertEqual([("target" in a.headline(w, x)) for w, x, _ in al], [True, False])
+    def test_dates_that_no_trip_fits_are_refused_before_any_lookup(self):
+        a = self.app(Fake()); tue = {"from": "2027-02-09", "to": "2027-02-09"}
+        with self.assertRaises(SystemExit) as e: a.add("Oslo", "long-weekend", "business-flights", long_haul=True, **tue)
+        self.assertIn("Wed or Thu or Fri", str(e.exception)); self.assertEqual((a.watches, a.src.n), ([], 0))
+        a.add("Oslo", "long-weekend", "business-flights", long_haul=True, **{"from": "2027-02-09", "to": "2027-02-14"}); b = self.app(Fake(), date(2027, 2, 3)); b.scan(); self.assertEqual(b.src.n, 0)   # only a weekend is left in the window
+        d = date.today() + timedelta(60); d += timedelta((1 - d.weekday()) % 7)
+        with self.assertRaises(SystemExit): Backend(root=self.t.name).preview(dict(destination="Oslo", trip="weekend", category="economy-flights", **{"from": d.isoformat(), "to": d.isoformat()}))
+    def test_unlike_searches_in_a_group_are_not_ranked(self):
+        a = self.app(Fake()); a.add_many(["Rome", "Oslo"], "long-weekend", "business-flights", group="Same", long_haul=True)
+        a.add("Lima", "long-weekend", "business-flights", group="Mix", long_haul=True); a.add("Paris", "weekend", "hotel-5-star", group="Mix", travellers=4); a.scan()
+        same, mix = a.db.mail(T0, "summary")[0][2].split("## Mix"); self.assertNotIn("not ranked", same); self.assertIn("not ranked", mix); self.assertLess(mix.index("| Lima |"), mix.index("| Paris |"))
+        self.assertIn("4 people sharing 2 rooms", mix); self.assertIn("priced for one adult", mix); self.assertIn("Mix: 2 searches", a.db.mail(T0, "summary")[0][1])
+        self.assertEqual({w["group"]: w["mixed"] for w in Backend(root=self.t.name).state()["watches"]}, {"Same": False, "Mix": True})
+    def test_old_deal_is_marked_stale_after_a_failed_or_missed_scan(self):
+        now = date.today(); thu = now + timedelta(100); thu += timedelta((3 - thu.weekday()) % 7); state = lambda: Backend(root=self.t.name).state()["alerts"]
+        a = self.app(Fake([thu.isoformat()]), now - timedelta(7)); a.add("Lima", "long-weekend", "business-flights", long_haul=True); a.scan(); self.assertEqual([x["stale"] for x in state()], [""])
+        class Bad(Fake):
+            def get(self, **p): raise DataError("down")
+        self.app(Bad(), now).scan(); self.assertEqual([x["stale"] for x in state()], ["The last scan failed"])
+        self.a.db.c.execute("delete from scans where note='down'"); self.a.db.c.execute("update scans set day=?", ((now - timedelta(20)).isoformat(),))
+        self.a.db.c.execute("update obs set scanned=?", ((now - timedelta(20)).isoformat(),)); self.a.db.c.commit(); self.assertIn("No scan since", state()[0]["stale"])
+    def test_price_coverage_and_long_haul_are_spelled_out(self):
+        a = self.app(Fake(["2027-04-15"])); w = a.add("Lima", "long-weekend", "luxury-trip", long_haul=True, travellers=3); al, _ = a.scan(); text = " ".join(al[0][2])
+        for want in ("return business flight from London (all airports), priced for one adult", "3 people sharing 2 rooms", "seats for all 3 of you", "2 rooms are free"): self.assertIn(want, text)
+        self.assertEqual(a.hint(w), ""); self.assertIn("over 6 hours", a.hint(dict(w, long_haul=False))); self.assertEqual(a.hint(dict(w, trip="one-week", long_haul=False)), "")
+    def test_id_is_not_reused_even_before_the_first_scan(self):
+        a = self.ba(Fake()); old = a.watches.pop()["id"]; a.save(); self.assertNotEqual(a.add("Cape Town", "long-weekend", "business-flights", long_haul=True)["id"], old)
+    def test_changing_the_home_airport_looks_the_city_up_again(self):
+        a = self.ba(Fake()); a.scan(); self.assertEqual(self.app(Fake()).watches[0]["origin_id"], "/m/04jpl"); a = self.a; a.s["origin"] = "Madrid"; self.assertNotIn(a.rkey(a.watches[0]), a.found)
+    @unittest.skipUnless(shutil.which("git") and os.name != "nt", "needs git")
+    def test_trips_only_ever_go_to_the_checked_repository(self):
+        self.app(Fake()); t = Path(self.t.name); me = t / "me"; g = lambda *c, d=me: subprocess.run(["git", *c], cwd=d, check=True, capture_output=True, text=True).stdout
+        for r in ("private", "public"): g("init", "-q", "--bare", "-b", "main", str(t / r), d=t)
+        g("clone", "-q", str(t / "private"), "me", d=t); g("config", "user.name", "t"); g("config", "user.email", "t@example.com"); shutil.copy(HERE / ".gitignore", me); g("add", "."); g("commit", "-qm", "i")
+        g("remote", "add", "public", str(t / "public")); g("push", "-q", "-u", "origin", "HEAD:main"); g("push", "-q", "public", "HEAD:main")
+        be = Backend(root=me, private=True); be.scan = lambda b: dict(message=""); add = lambda d: be.add(dict(destination=d, trip="weekend", category="economy-flights")); held = lambda r: "watches.json" in g("ls-tree", "--name-only", "main", d=t / r)
+        g("config", "remote.pushDefault", "public"); g("config", "push.default", "current"); g("config", "branch.main.pushRemote", "public"); add("Lima"); self.assertEqual((held("private"), held("public")), (True, False))
+        g("remote", "set-url", "--push", "origin", str(t / "public")); self.assertRaises(Problem, add, "Oslo"); g("remote", "set-url", "--delete", "--push", "origin", ".*"); g("remote", "set-url", "--add", "--push", "origin", str(t / "private")); g("remote", "set-url", "--add", "--push", "origin", str(t / "public")); self.assertRaises(Problem, add, "Oslo")
+        g("remote", "set-url", "--delete", "--push", "origin", ".*public"); be.told = False; self.assertRaises(Problem, add, "Rome")                       # made public since the page started
+        self.assertFalse(held("public")); self.assertNotIn("Rome", g("show", "main:watches.json", d=t / "private"))
+        from webui import slug
+        self.assertEqual([slug(u) for u in ("https://github.com/a/b.git", "git@github.com:a/b", "https://evil.com/github.com/a/b", "https://github.com.evil.com/a/b")], ["a/b", "a/b", None, None])
+    @unittest.skipUnless(shutil.which("git") and shutil.which("bash") and os.name != "nt", "needs git and bash")
+    def test_nothing_is_emailed_until_the_results_are_saved(self):
+        self.app(Fake()); t = Path(self.t.name); me = t / "me"; log = t / "log"; env = {**os.environ, "GITHUB_REPOSITORY_OWNER": "dom", "PATH": f"{t}:{os.environ['PATH']}"}
+        g = lambda *c, d=me: subprocess.run(["git", *c], cwd=d, check=True, capture_output=True, text=True).stdout
+        for name, body in (("gh", f'echo sent >> "{log}"; git -C "{t}/r.git" ls-tree --name-only main >> "{log}"; cat > /dev/null'), ("python", f'exec "{sys.executable}" "$@"'), ("sleep", ":")): (t / name).write_text(f"#!/bin/sh\n{body}\n"); (t / name).chmod(0o755)
+        g("init", "-q", "--bare", "-b", "main", str(t / "r.git"), d=t); g("clone", "-q", str(t / "r.git"), "me", d=t)
+        for f in ("tripwatch.py", "presets.toml", "save.sh", ".gitignore"): shutil.copy(HERE / f, me)
+        g("add", "."); g("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "i"); g("push", "-q", "-u", "origin", "HEAD:main")
+        s = App(Fake(), me); s.add("Kyoto", "weekend", "economy-flights"); s.scan(); s.db.c.close(); hook = t / "r.git/hooks/pre-receive"; hook.write_text("#!/bin/sh\nexit 1\n"); hook.chmod(0o755)
+        run = lambda: subprocess.run(["bash", "save.sh"], cwd=me, env=env, capture_output=True, text=True).returncode
+        self.assertEqual((run(), log.exists()), (1, False)); hook.unlink(); s = App(None, me); s.db.post(date.today(), "alert", "x", "y"); s.db.c.close()
+        self.assertEqual(run(), 0); self.assertTrue(log.read_text().startswith("sent")); self.assertIn("prices.sqlite", log.read_text()); n = log.read_text().count("sent"); self.assertEqual((run(), log.read_text().count("sent")), (0, n))
     def test_form_matches_presets(self):
         a = self.app(Fake()); y = (HERE / ".github/workflows/watch.yml").read_text()
         for k, d in (("trip", a.trips), ("category", a.cats)):
