@@ -20,3 +20,24 @@ jobs:
         run: |
           python -c "import re; print(re.search(r'<script>(.*)</script>', open('ui.html', encoding='utf-8').read(), re.S)[1])" > "$RUNNER_TEMP/ui.js"
           node --check "$RUNNER_TEMP/ui.js"
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.13" }
+      - run: python tests.py
+      - name: Start the page twice, as someone would by accident
+        shell: pwsh
+        run: |
+          $a = Start-Process python "-u tripwatch.py ui --no-browser --port 8901" -PassThru -NoNewWindow
+          Start-Sleep 4
+          $b = Start-Process python "-u tripwatch.py ui --no-browser --port 8901" -PassThru -NoNewWindow
+          Start-Sleep 4
+          foreach ($port in 8901, 8902) {
+            $page = (Invoke-WebRequest "http://127.0.0.1:$port/" -UseBasicParsing).Content
+            if ($page -notmatch 'const O=\{' -or $page -notmatch 'Lima') { throw "The page on $port has no choices" }
+            $state = Invoke-RestMethod "http://127.0.0.1:$port/api/state"
+            if ($state.mode -ne 'local' -or $state.watches.Count) { throw "Unexpected state on $port" }
+          }
+          Stop-Process $a.Id, $b.Id

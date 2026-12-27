@@ -19,7 +19,7 @@ nav{display:flex;gap:22px;margin-right:auto}nav a{color:var(--soft);text-decorat
 .group{border-left:5px solid var(--deal);background:var(--sheet);padding:22px 24px 14px;margin-bottom:14px}.group .watch{border-top:1px solid var(--rule);margin:14px 0 0;padding:20px 0 6px}
 .group td.price{font-weight:650}.group>details>summary{color:var(--ink);font-size:16px;margin-top:6px}.group>p{margin-top:4px}.single{font-size:16px;margin:26px 0 10px}
 .new{outline:3px solid var(--below);outline-offset:0}
-.opts.main{grid-template-columns:repeat(auto-fill,minmax(min(100%,270px),1fr))}.field{position:relative}.field label{display:block;font-size:14px;color:var(--soft)}#compose h2{margin-top:0}
+.opts.main{grid-template-columns:repeat(auto-fill,minmax(min(100%,270px),1fr))}.field{position:relative}#compose input[role=combobox],.aform input[role=combobox]{padding-right:32px;background:linear-gradient(45deg,transparent 50%,var(--ink) 50%) right 17px top 55%/6px 6px no-repeat,linear-gradient(-45deg,transparent 50%,var(--ink) 50%) right 11px top 55%/6px 6px no-repeat,var(--sheet)}.field label{display:block;font-size:14px;color:var(--soft)}#compose h2{margin-top:0}
 #dests .field{max-width:520px;margin-bottom:10px}#dests input{display:block;width:100%;margin-top:3px;padding:11px 12px;font-size:19px;background:var(--sheet);border:1px solid var(--rule);border-radius:4px}.note{min-height:1.5em;margin-top:3px}
 .menu{position:absolute;z-index:5;left:0;right:0;margin:2px 0 0;padding:4px 0;list-style:none;background:var(--sheet);border:1px solid var(--rule);border-radius:4px;box-shadow:0 6px 20px #0003;max-height:330px;overflow:auto}
 .menu li{padding:8px 12px;cursor:pointer;font-size:16px;color:var(--ink)}.menu li span{color:var(--soft);font-size:14px}.menu li:hover,.menu li[aria-selected=true]{background:var(--wash)}
@@ -53,14 +53,14 @@ table{border-collapse:collapse;font-size:14px;margin:8px 0;width:100%}td,th{text
 <div id="page-new" hidden>
 <form id="compose" autocomplete="off">
  <h2>What to watch</h2>
- <div id="dests"><div class="field"><label for="dest0">Destination</label><input id="dest0" name="destination" placeholder="Type a city, then pick it from the list" required maxlength="80"><p class="soft note" aria-live="polite"></p></div></div>
+ <div id="dests"><div class="field"><label for="dest0">Destination</label><input id="dest0" name="destination" placeholder="Type a city, or click to choose" required maxlength="80"><p class="soft note" aria-live="polite"></p></div></div>
  <button type="button" id="more" class="linkish">Add another destination</button>
  <div class="opts main">
   <label>Trip type<select name="trip"></select></label>
   <label>What to price<select name="category"></select></label>
   <label>Distance<select name="long_haul"><option value="">Short haul</option><option value="1">Long haul, overnight</option></select></label>
   <label id="on">Airline<select name="airlines"><option value="">Any airline</option></select></label>
-  <div class="field"><label for="group">Group (optional)</label><input id="group" name="group" placeholder="None" maxlength="60"></div>
+  <div class="field"><label for="group">Group (optional)</label><input id="group" name="group" placeholder="Choose, or type a new name" maxlength="60"></div>
  </div>
  <p id="preview" class="soft" aria-live="polite"></p>
  <div class="go"><button class="primary" id="submit">Start watching</button></div>
@@ -87,9 +87,10 @@ table{border-collapse:collapse;font-size:14px;margin:8px 0;width:100%}td,th{text
 </div>
 </main>
 <script>
+const O=/*OPTIONS*/null;   // the form's choices, filled in by webui.py as it sends this page
 const $=(s,r=document)=>r.querySelector(s),F=$('#compose'),E=(t,a={},...k)=>{const n=document.createElement(t);for(const[x,v]of Object.entries(a))x.startsWith('on')?n[x]=v:v!==false&&v!=null&&n.setAttribute(x,v===true?'':v);n.append(...k.filter(x=>x!=null));return n}
 const sv=(t,a={},x)=>{const n=document.createElementNS('http://www.w3.org/2000/svg',t);for(const[k,v]of Object.entries(a))n.setAttribute(k,v);if(x!=null)n.textContent=x;return n}
-let S,O,fresh,open=new Set,uid=0;const day=(s,o={day:'numeric',month:'short'})=>new Date(s+'T12:00').toLocaleDateString('en-GB',o),wd={weekday:'short',day:'numeric',month:'short',year:'numeric'}
+let S,fresh,open=new Set,uid=0;const day=(s,o={day:'numeric',month:'short'})=>new Date(s+'T12:00').toLocaleDateString('en-GB',o),wd={weekday:'short',day:'numeric',month:'short',year:'numeric'}
 const money=x=>new Intl.NumberFormat('en-GB',{style:'currency',currency:O.currency,maximumFractionDigits:0}).format(x),words=s=>s.replace(/(\d)-star/,'$1_star').replaceAll('-',' ').replace('_','-')
 const pct=d=>d==null?'no':Math.abs(Math.round(d*100))+'% '+(d>=0?'below':'above'),cad=n=>n==1?'every day':n==7?'every week':n==14?'every 2 weeks':`every ${n} days`
 async function api(p,b){let r,j;try{r=await fetch('/api/'+p,b?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}:{})}catch{throw Error('This page has lost its connection. Start it again with: python tripwatch.py ui')}
@@ -158,7 +159,7 @@ function combo(n,find,after=()=>{}){const id='m'+ ++uid,ul=E('ul',{class:'menu',
 let P=[];const setPlaces=a=>P=a.map(([n,c,k,alt])=>({value:c?n+', '+c:n,codes:k.split(','),name:plain(n),country:plain(c),alt:plain(alt||''),alts:(alt||'').split(' '),main:alt!=null}))
 const dist=(a,b)=>{let r=[...Array(b.length+1).keys()];for(let i=1;i<=a.length;i++){const q=[i];for(let j=1;j<=b.length;j++)q[j]=Math.min(r[j]+1,q[j-1]+1,r[j-1]+(a[i-1]!=b[j-1]));r=q}return r.at(-1)}
 const known=t=>{const q=plain(t);return q&&P.find(p=>plain(p.value)==q)}
-function places(t){const q=plain(t),row=(p,x='')=>({value:p.value,text:p.value,note:p.codes.slice(0,4).join(', ')+x});if(!q)return P.slice(0,8).map(p=>row(p));
+function places(t){const q=plain(t),row=(p,x='')=>({value:p.value,text:p.value,note:p.codes.slice(0,4).join(', ')+x});if(!q)return P.filter(p=>p.main).sort((a,b)=>a.name.localeCompare(b.name)).map(p=>row(p));
  const hit=[];P.forEach((p,i)=>{const w=' '+p.name+' '+p.alt,k=p.name==q||plain(p.value)==q||p.codes.includes(q.toUpperCase())?0:p.name.startsWith(q)||plain(p.value).startsWith(q)?1:w.includes(' '+q)?2:p.country.startsWith(q)?3:9;if(k<9)hit.push([k+(p.main||!k?0:3),i,p,k==2&&p.alts.find(a=>plain(a).startsWith(q))])});
  if(hit.length)return hit.sort((a,b)=>a[0]-b[0]||a[1]-b[1]).slice(0,8).map(h=>row(h[2],h[3]?', for '+h[3]:''));if(q.length<4)return[];
  const m=q.length>6?3:2;return P.map((p,i)=>[Math.min(dist(q,p.name),dist(q,plain(p.value))),i,p]).filter(x=>x[0]<=m).sort((a,b)=>a[0]-b[0]||a[1]-b[1]).slice(0,4).map(x=>row(x[2],', close spelling'))}
@@ -167,15 +168,16 @@ function destBox(n){const note=n.closest('.field').querySelector('.note');combo(
 function setup(){const e=F.elements;O.trips.forEach(t=>e.trip.append(new Option(cap(words(t)),t)))
  O.categories.forEach(c=>e.category.append(new Option(cap(c.hotel&&!c.cabin?c.hotel+'-star hotel':words(c.id))+(c.cabin&&c.hotel?` (${c.cabin} + ${c.hotel}-star)`:''),c.id)));O.airlines.forEach(a=>e.airlines.append(new Option(a,a.replace(/ \(\w+\)$/,''))))
  for(let i=1;i<10;i++)e.travellers.append(new Option(i,i));e.category.value=O.categories.some(c=>c.id=='business-flights')?'business-flights':O.categories[0].id;e.every_days.value=O.every_days;pick(e.every_days,O.every_days,n=>cap(cad(n)));setPlaces(O.places);flights()}
-async function load(){if(!O){O=await api('options');setup()}S=await api('state');render();preview()}
+async function load(){S=await api('state');render();preview()}
 const flights=()=>{const c=O?.categories.find(c=>c.id==F.elements.category.value);if(!c)return;$('#on').hidden=!c.cabin;limits(F.elements.disc,F.elements.min_saving,c)}
 function route(){const p=location.hash=='#new'?'new':'searches';for(const x of['new','searches']){$('#page-'+x).hidden=x!=p;const a=$(`nav a[href="#${x}"]`);x==p?a.setAttribute('aria-current','page'):a.removeAttribute('aria-current')}document.title=(p=='new'?'Add a search':'Current searches')+' | Trip Watch';scrollTo(0,0)}
 const go=p=>{history.pushState(null,'','#'+p);route()}
 onpopstate=()=>{say('');route()};route();
-function addDest(){const id='d'+ ++uid,n=E('input',{id,name:'destination',placeholder:'Type a city, then pick it from the list',maxlength:80}),p=E('div',{class:'field'},E('label',{for:id},'Another destination'),n,E('p',{class:'soft note','aria-live':'polite'}));n.addEventListener('blur',()=>{if(!n.value.trim())setTimeout(()=>{if(!n.value.trim()&&document.activeElement!=n){p.remove();preview()}},150)});$('#dests').append(p);destBox(n);return n}
+function addDest(){const id='d'+ ++uid,n=E('input',{id,name:'destination',placeholder:'Type a city, or click to choose',maxlength:80}),p=E('div',{class:'field'},E('label',{for:id},'Another destination'),n,E('p',{class:'soft note','aria-live':'polite'}));n.addEventListener('blur',()=>{if(!n.value.trim())setTimeout(()=>{if(!n.value.trim()&&document.activeElement!=n){p.remove();preview()}},150)});$('#dests').append(p);destBox(n);return n}
 function clearForm(){[...$('#dests').children].slice(1).forEach(x=>x.remove());for(const k of['destination','airlines','group'])F.elements[k].value='';$('#dests .note').textContent=''}
 function extend(w){clearForm();const e=F.elements;e.trip.value=w.trip;e.category.value=w.category;flights();pick(e.travellers,w.travellers||1);pick(e.every_days,w.every_days,n=>cap(cad(n)));for(const k of['long_haul','direct','target_only'])e[k].value=w[k]?'1':'';for(const k of['from','to','origin'])e[k].value=w[k]||'';e.group.value=w.group;pick(e.airlines,w.airline.replaceAll(' or ',', '));pick(e.disc,w.min_discount==null?'':+(w.min_discount*100).toFixed(1),x=>x+'%');pick(e.min_saving,w.min_saving,money);e.target.value=w.target_price??'';e.hotels.value='';preview();go('new');e.destination.focus()}
 $('#more').onclick=()=>addDest().focus();destBox($('#dest0'));combo($('#group'),groupList);combo($('#origin'),places)
 F.oninput=()=>{flights();preview()};F.onsubmit=e=>{e.preventDefault();act($('#submit'),'Adding',async()=>{const r=await api('add',form());clearForm();fresh=r.id;go('searches');return r}).then(()=>{if(location.hash!='#new')$(`[data-id="${CSS.escape(fresh||'')}"]`)?.closest('.group,.watch')?.scrollIntoView({block:'start'})})}
-load().catch(e=>say(`Your searches could not be loaded: ${e.message}`,true));setInterval(()=>{if(S&&S.mode=='connected'&&!document.hidden&&!document.activeElement.closest?.('#list'))api('state').then(s=>{if(JSON.stringify(s)!=JSON.stringify(S)){S=s;render()}}).catch(()=>{})},9e4)
+const old='An older copy of Trip Watch is still running, so this page cannot work. Close every PowerShell or terminal window that is running it, then start it again with: py tripwatch.py ui';
+if(O){setup();load().catch(e=>say(`Your searches could not be loaded: ${e.message}`,true))}else{say(old,true);F.inert=true;$('#list').textContent=''}setInterval(()=>{if(S&&S.mode=='connected'&&!document.hidden&&!document.activeElement.closest?.('#list'))api('state').then(s=>{if(JSON.stringify(s)!=JSON.stringify(S)){S=s;render()}}).catch(()=>{})},9e4)
 </script></body></html>

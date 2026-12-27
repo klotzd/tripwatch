@@ -5,7 +5,7 @@ from pathlib import Path
 from tripwatch import App, Fake, DataError, HERE
 from tripwatch import parse_airlines
 from webui import Backend, Problem
-import contextlib, io, json, os, shutil, sys, subprocess, unittest.mock
+import contextlib, io, json, os, shutil, sys, subprocess, threading, unittest.mock, urllib.request
 T0 = date(2027, 1, 4)
 
 class T(unittest.TestCase):
@@ -350,6 +350,15 @@ class T(unittest.TestCase):
         for a in o["airlines"]: self.assertTrue(parse_airlines(a.split(" (")[0]), a)
         self.assertTrue(all(len(x) in (3, 4) and x[0] and all(re.fullmatch("[A-Z0-9]{3}", k) for k in x[2].split(",")) for x in p)); names = [", ".join(filter(None, x[:2])) for x in p]
         self.assertEqual(len(names), len(set(names))); self.assertIn("Lima, Peru", names); self.assertFalse([n for n in names if ";" in n or len(n) > 80])
+    def test_page_carries_its_own_choices_and_a_second_copy_moves_aside(self):
+        from webui import listen
+        self.app(Fake()); be = Backend(root=self.t.name); be.state = lambda: 1 / 0; a, p = listen(be, 8860); b, q = listen(be, p)
+        try:
+            self.assertNotEqual(p, q); threading.Thread(target=b.serve_forever, daemon=True).start()
+            html = urllib.request.urlopen(f"http://127.0.0.1:{q}/").read().decode(); self.assertNotIn("/*OPTIONS*/", html)
+            o = json.loads(re.search(r"^const O=(.*?);   //", html, re.M)[1]); self.assertEqual(o, json.loads(json.dumps(be.options()))); b.shutdown()
+        finally: a.server_close(); b.server_close()
+        self.assertEqual((HERE / "ui.html").read_text("utf-8").count("/*OPTIONS*/null"), 1)
     def test_form_matches_presets(self):
         a = self.app(Fake()); y = (HERE / ".github/workflows/watch.yml").read_text()
         for k, d in (("trip", a.trips), ("category", a.cats)):

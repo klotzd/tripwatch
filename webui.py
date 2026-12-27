@@ -4,7 +4,7 @@ Two modes, chosen automatically:
   connected  this folder's 'origin' is a private GitHub repository: changes to watches.json are pushed,
              GitHub does the scanning, and this page only reads the price history.
   local      no origin, or a public one, where your trips are never sent: scans run here, when you press Scan now, using SERPAPI_KEY."""
-import json, re, shutil, subprocess, tempfile, threading, time, tomllib, traceback, webbrowser, os
+import json, re, shutil, socket, subprocess, tempfile, threading, time, tomllib, traceback, webbrowser, os
 from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -254,10 +254,14 @@ def handler(be, port):
             return self.headers.get("Host") in hosts and (o is None or o.removeprefix("http://") in hosts)
         def do_GET(self):
             if not self.allowed(): return self.send(403, {"error": "Refused"})
-            if self.path == "/": return self.send(200, (HERE / "ui.html").read_bytes(), "text/html")
-            if self.path == "/api/options": return self.answer(lambda b: be.options(), {})
+            if self.path == "/": return self.page()
             if self.path == "/api/state": return self.answer(lambda b: be.state(), {})
             self.send(404, {"error": "Not found"})
+        def page(self):
+            """The form's choices are part of the page, so its dropdowns never depend on a second request."""
+            try: self.send(200, (HERE / "ui.html").read_text("utf-8").replace("/*OPTIONS*/null", json.dumps(be.options()).replace("<", "\\u003c"), 1).encode(), "text/html")
+            except ConnectionError: pass
+            except Exception as e: traceback.print_exc(); self.send(500, f"Trip Watch could not prepare this page: {type(e).__name__}: {e}".encode(), "text/plain")
         def do_POST(self):
             if not self.allowed() or self.headers.get("Content-Type", "").split(";")[0] != "application/json": return self.send(403, {"error": "Refused"})
             f = {"/api/preview": be.preview, "/api/add": be.add, "/api/change": be.change, "/api/scan": be.scan, "/api/refresh": be.refresh}.get(self.path)
@@ -277,12 +281,29 @@ def handler(be, port):
     return H
 
 
+class Server(ThreadingHTTPServer):
+    # Windows would let a second copy share the address, and the browser could keep reaching the old one.
+    allow_reuse_address = os.name != "nt"
+    def server_bind(self):
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"): self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
+def listen(be, port, tries=10):
+    """Start on this port, or the next free one if another copy is still running."""
+    for p in range(port, port + tries):
+        try: return Server(("127.0.0.1", p), handler(be, p)), p
+        except OSError: pass
+    raise SystemExit(f"Ports {port} to {port + tries - 1} are all in use. Close other copies of Trip Watch and try again.")
+
+
 def serve(port, demo=False, browser=True):
     tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True) if demo else None
     if demo: print("Preparing synthetic prices..."); seed(tmp.name)
     be = Backend(demo, tmp.name if demo else HERE)
-    try: srv = ThreadingHTTPServer(("127.0.0.1", port), handler(be, port))
-    except OSError: raise SystemExit(f"Port {port} is in use. Try: python tripwatch.py ui --port {port + 1}")
+    srv, got = listen(be, port)
+    if got != port: print(f"Another copy of Trip Watch may still be running at http://127.0.0.1:{port}. Use the address below, and close the other window.")
+    port = got
     print(f"Trip Watch is open at http://127.0.0.1:{port}  (Ctrl+C to stop)")
     if browser: webbrowser.open(f"http://127.0.0.1:{port}")
     try: srv.serve_forever()
