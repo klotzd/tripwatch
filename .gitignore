@@ -1,0 +1,7 @@
+__pycache__/
+# Your trips and prices. Ignored so they cannot be committed to the public code repository by accident.
+# In a private copy, the page and the scheduled scan add them deliberately (git add -f).
+watches.json
+resolved.json
+prices.sqlite
+STATUS.md

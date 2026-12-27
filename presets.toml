@@ -1,0 +1,91 @@
+# Edit freely. Every [trip.*] and [category.*] name is usable straight away on the
+# command line. To see a new one in the GitHub form, add it to the lists in
+# .github/workflows/watch.yml as well (tests.py checks that they match).
+
+[settings]
+origin = "/m/04jpl"          # London, all airports. An airport code (LHR) or city name also works.
+origin_label = "London (all airports)"
+currency = "GBP"
+country = "uk"
+horizon_days = 330           # how far ahead to look
+min_lead_days = 10           # ignore departures sooner than this
+every_days = 7               # how often each watch is scanned
+monthly_call_cap = 240       # SerpApi free tier is 250. Raise to c. 950 on the $25 plan.
+max_alerts_per_scan = 5
+summary_day = "Sun"          # weekly summary email. "" turns it off.
+hotels_per_watch = 3         # hotels pinned automatically when none are named
+
+# TRIP TYPES. "days" = days between the outbound and return flights.
+# long_haul_* values apply when the watch is flagged long haul (hotel check-in then
+# falls the day after departure, because the outbound flight is overnight).
+[trip.long-weekend]
+days = [3, 4]
+depart = ["Thu", "Fri"]
+return = ["Sun", "Mon"]
+max_stops = 0
+max_outbound_hours = 6
+long_haul_days = [4, 5]
+long_haul_depart = ["Wed", "Thu", "Fri"]
+long_haul_return = ["Mon", "Tue"]
+long_haul_max_stops = 1
+long_haul_max_outbound_hours = 20
+
+[trip.weekend]
+days = [2, 3]
+depart = ["Fri", "Sat"]
+return = ["Sun", "Mon"]
+max_stops = 0
+max_outbound_hours = 5
+
+[trip.one-week]
+days = [7, 8, 9]
+depart = ["Fri", "Sat", "Sun"]
+return = ["Sat", "Sun", "Mon"]
+max_stops = 1
+max_outbound_hours = 24
+
+[trip.two-weeks]
+days = [14, 15, 16]
+depart = ["Fri", "Sat", "Sun"]
+return = ["Sat", "Sun", "Mon"]
+max_stops = 1
+max_outbound_hours = 30
+
+# CATEGORIES. What is priced, and what counts as "materially below normal".
+# An alert needs BOTH min_discount (share below normal) and min_saving (per person).
+[category.economy-flights]
+cabin = "economy"
+min_discount = 0.20
+min_saving = 50
+
+[category.premium-economy-flights]
+cabin = "premium"
+min_discount = 0.20
+min_saving = 150
+
+[category.business-flights]
+cabin = "business"
+min_discount = 0.25
+min_saving = 300
+
+[category.hotel-4-star]
+hotel_class = "4"
+min_discount = 0.25
+min_saving = 75
+
+[category.hotel-5-star]
+hotel_class = "5"
+min_discount = 0.25
+min_saving = 150
+
+[category.standard-trip]     # economy flight + 4-star hotel, judged on the combined total
+cabin = "economy"
+hotel_class = "4"
+min_discount = 0.20
+min_saving = 100
+
+[category.luxury-trip]       # business flight + 5-star hotel, judged on the combined total
+cabin = "business"
+hotel_class = "5"
+min_discount = 0.20
+min_saving = 400

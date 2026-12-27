@@ -1,0 +1,32 @@
+name: Scan prices
+on:
+  schedule:
+    - cron: "17 5 * * *"   # daily check; each watch is only scanned when due (every_days)
+  workflow_dispatch:
+    inputs:
+      watch: { description: "Scan this watch ID now (blank = all that are due)", required: false }
+permissions: { contents: write, issues: write }
+concurrency: { group: tripwatch }
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Only run in a private copy
+        id: guard
+        run: |
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" = true ]; then echo "ok=true" >> "$GITHUB_OUTPUT"
+          else echo "::notice::This repository is public, so nothing is scanned or saved here. Set up a private copy: see README.md."; fi
+        env: { GH_TOKEN: "${{ github.token }}" }
+      - uses: actions/checkout@v4
+        if: steps.guard.outputs.ok
+        with: { ref: "${{ github.ref_name }}" }   # newest data, even if this run was queued
+      - uses: actions/setup-python@v5
+        if: steps.guard.outputs.ok
+        with: { python-version: "3.12" }
+      - if: steps.guard.outputs.ok
+        run: python tripwatch.py scan ${WATCH:+--watch "$WATCH"}
+        env: { SERPAPI_KEY: "${{ secrets.SERPAPI_KEY }}", WATCH: "${{ inputs.watch }}" }
+      - name: Save results and alert
+        if: always() && steps.guard.outputs.ok
+        run: bash save.sh
+        env: { GH_TOKEN: "${{ github.token }}" }

@@ -1,0 +1,236 @@
+"""Local page for Trip Watch. Started with: python tripwatch.py ui
+
+Two modes, chosen automatically:
+  connected  this folder's 'origin' is a private GitHub repository: changes to watches.json are pushed,
+             GitHub does the scanning, and this page only reads the price history.
+  local      no origin, or a public one, where your trips are never sent: scans run here, when you press Scan now, using SERPAPI_KEY."""
+import json, re, shutil, subprocess, tempfile, threading, time, webbrowser, os
+from datetime import date, datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from tripwatch import App, SerpApi, Fake, DataError, DAYS, HERE, D, set_alerts
+
+LOCK = threading.RLock()
+FIELDS = ("destination", "trip", "category", "origin", "long_haul", "direct", "travellers", "hotel_names",
+          "from", "to", "every_days", "min_discount", "min_saving", "target_price", "target_only")
+
+
+class Problem(Exception): pass
+
+
+class Backend:
+    def __init__(self, demo=False, root=HERE, private=None):
+        self.demo, self.root, self.cache, self.pulled, self.sync_error = demo, Path(root), {}, 0, ""
+        code, url = (1, "") if demo or not (self.root / ".git").exists() else self.run("git", "remote", "get-url", "origin", check=False)
+        m = re.search(r"github\.com[:/]([\w.-]+/[\w.-]+?)(\.git)?/?$", url); self.repo = m and m[1]
+        if private is None and self.repo: private = self.run("gh", "api", f"repos/{self.repo}", "--jq", ".private", check=False)[1] == "true"
+        self.connected = code == 0 and bool(private)          # never push trips unless GitHub confirms the repository is private
+        self.unshared = code == 0 and not private
+
+    def run(self, *cmd, check=True):
+        if not shutil.which(cmd[0]):
+            if check: raise Problem(f"{cmd[0]} is not installed on this computer.")
+            return 1, ""
+        try:
+            p = subprocess.run(cmd, cwd=self.root, capture_output=True, text=True, timeout=60, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+        except subprocess.TimeoutExpired: raise Problem(f"{cmd[0]} {cmd[1]} took longer than 60 seconds.") from None
+        if check and p.returncode: raise Problem(f"{cmd[0]} {cmd[1]} failed: {(p.stderr or p.stdout).strip()[-300:]}")
+        return p.returncode, p.stdout.strip()
+
+    def app(self, source=None): return App(source, self.root)
+
+    def pull(self, force=False):
+        if not self.connected or (not force and time.time() - self.pulled < 60): return
+        self.run("git", "pull", "-q", "--rebase", "--autostash"); self.pulled, self.sync_error = time.time(), ""
+
+    def push(self, message):
+        if not self.connected: return
+        self.run("git", "add", "-f", "watches.json")
+        if self.run("git", "diff", "--cached", "--quiet", check=False)[0]:
+            self.run("git", "commit", "-qm", message, "--", "watches.json"); self.run("git", "push", "-q")
+
+    # ----------------------------------------------------------------- read
+    def state(self):
+        try: self.pull()
+        except Problem as e: self.sync_error = str(e)
+        a = self.app()
+        try:
+            wm, db = a.wfile.stat().st_mtime_ns if a.wfile.exists() else 0, (self.root / "prices.sqlite").stat().st_mtime_ns
+            alerts = [dict(day=d, watch=w, out=o, back=b, item=i, total=t, normal=n, kind=k, detail=json.loads(x or "[]"),
+                           destination=next((v["destination"] for v in a.watches if v["id"] == w), w))
+                      for d, w, o, b, i, t, n, k, x in a.db.c.execute("select * from alerts where day>=? order by rowid desc limit 20", ((a.today - timedelta(60)).isoformat(),))
+                      if o >= a.today.isoformat()]
+            shown = [self.watch(a, w, (wm, db)) for w in a.watches]
+            alerts = self.current(alerts, shown)
+            return dict(mode="demo" if self.demo else "connected" if self.connected else "local", sync_error=self.sync_error, unshared=self.unshared, today=a.today.isoformat(),
+                        has_key=bool(os.environ.get("SERPAPI_KEY")) or self.demo, currency=a.s["currency"], origin=a.s["origin_label"],
+                        every_days=a.s["every_days"], summary_day=a.s.get("summary_day", ""), used=a.db.used(a.today), cap=a.s["monthly_call_cap"], monthly=round(a.monthly()),
+                        trips=list(a.trips), categories=[dict(id=k, cabin=c.get("cabin"), hotel=c.get("hotel_class")) for k, c in a.cats.items()],
+                        watches=shown, alerts=alerts)
+        finally: a.db.c.close()
+
+    @staticmethod
+    def current(alerts, watches):
+        """Newest alert for each set of dates, only while the latest scan still shows about that price and it still meets your settings."""
+        live, out = {(w["id"], x["out"]): x["total"] for w in watches if w["status"] == "active" for x in w["prices"] if x["hit"]}, []
+        for x in alerts:
+            same = any(y["watch"] == x["watch"] and abs((D(y["out"]) - D(x["out"])).days) <= 7 for y in out)
+            if not same and live.get((x["watch"], x["out"]), 1e9) <= x["total"] * 1.05: out.append(x)
+        return sorted(out, key=lambda x: x["total"] / (x["normal"] or x["total"]))
+
+    def describe(self, a, w):
+        r = a.rules(w)
+        return dict(rules={k: r[k] for k in ("days", "depart", "return", "max_stops", "max_outbound_hours", "cabin", "hotel_class", "min_discount", "min_saving")},
+                    cost=a.cost(w), monthly=round(a.cost(w) * 30.4 / a.every(w)), every_days=a.every(w))
+
+    def watch(self, a, w, stamp):
+        ls, = a.db.c.execute("select max(day) from scans where watch=? and note='ok'", (w["id"],)).fetchone()
+        last = a.db.c.execute("select day,note from scans where watch=? order by rowid desc limit 1", (w["id"],)).fetchone()
+        key = (w["id"], stamp, a.today, *(w.get(k) for k in ("min_discount", "min_saving", "target_price", "target_only")))
+        if key not in self.cache:
+            self.cache = {k: v for k, v in self.cache.items() if k[1] == stamp}
+            best = {}                                                    # best-value option for each departure date
+            for x in a.latest(w, ls): best.setdefault(x["out"], x)
+            self.cache[key] = [dict(out=x["out"], back=x["back"], total=round(x["total"]), normal=x["normal"] and round(x["normal"]), disc=x["disc"] if x["disc"] is None else round(x["disc"], 4), hit=x["hit"],
+                                    kind=x["kind"], item=x["item"]) for x in sorted(best.values(), key=lambda x: x["out"]) if x["out"] >= a.today.isoformat()]
+        n, = a.db.c.execute("select count(distinct day) from scans where watch=? and note='ok'", (w["id"],)).fetchone()
+        due = max(a.today, D(ls) + timedelta(a.every(w))).isoformat() if ls else a.today.isoformat()
+        return {**{k: w.get(k) for k in ("id", "status", "destination", "trip", "category", "long_haul", "direct", "travellers", "from", "to", "target_price", "target_only", "min_discount", "min_saving", "dest_resolved", "origin_resolved")},
+                **self.describe(a, w), "defaults": {k: a.cats[w["category"]][k] for k in ("min_discount", "min_saving")}, "hotels": [h["name"] for h in w.get("hotels", [])], "ended": a.window(w)[0] > a.window(w)[1], "last_ok": ls, "scans": n, "due": due,
+                "error": last[1] if last and last[1] != "ok" else "", "prices": self.cache[key]}
+
+    # ---------------------------------------------------------------- write
+    def clean(self, b):
+        w = {k: b[k] for k in FIELDS if b.get(k) is not False and b.get(k) not in (None, "", [])}
+        try:
+            for k in ("travellers", "every_days"):
+                if k in w: w[k] = int(w[k])
+            for k in ("min_discount", "min_saving", "target_price"):
+                if k in w: w[k] = float(w[k])
+        except (TypeError, ValueError): raise Problem("Travellers, frequency and thresholds must be numbers.") from None
+        if not 1 <= w.get("travellers", 1) <= 9: raise Problem("Travellers must be between 1 and 9.")
+        if not 1 <= w.get("every_days", 7) <= 31: raise Problem("Scan frequency must be between 1 and 31 days.")
+        return w
+
+    def preview(self, b):
+        a = self.app()
+        try:
+            w = {"travellers": 1, **self.clean(b)}
+            if w.get("trip") not in a.trips or w.get("category") not in a.cats: raise Problem("Choose a trip type and a category.")
+            return self.describe(a, w)
+        except ValueError: raise Problem("Dates must be real calendar dates.") from None
+        finally: a.db.c.close()
+
+    def add(self, b):
+        self.pull(True); a = self.app(); w = self.clean(b)
+        try: new = a.add(w.pop("destination", ""), w.pop("trip", ""), w.pop("category", ""), **w)
+        finally: a.db.c.close()
+        self.push(f"Watch {new['id']}")
+        try: msg = self.scan({"id": new["id"], "all_due": True})["message"]
+        except Problem as e: msg = f"Its first scan hasn't run: {e}"
+        return dict(id=new["id"], message=f"Watching {new['destination']}. {msg}")
+
+    def change(self, b):
+        self.pull(True); a = self.app()
+        try:
+            w = next((w for w in a.watches if w["id"] == b.get("id")), None)
+            if not w: raise Problem("That watch no longer exists.")
+            act = b.get("action")
+            if act == "remove": a.watches.remove(w)
+            elif act in ("pause", "resume"): w["status"] = "paused" if act == "pause" else "active"
+            elif act == "alerts":
+                new = self.clean({k: b.get(k) for k in ("min_discount", "min_saving", "target_price", "target_only")})
+                set_alerts(w, **{k: new.get(k) for k in ("min_discount", "min_saving", "target_price", "target_only")})
+            else: raise Problem("Unknown action.")
+            a.save()
+        finally: a.db.c.close()
+        self.push(f"{act} {w['id']}")
+        return dict(message={"remove": "Removed", "pause": "Paused", "resume": "Resumed", "alerts": "Alert settings saved for"}[act] + f" {w['destination']}.")
+
+    def scan(self, b):
+        if self.connected:
+            # A new watch triggers a scan of everything due: GitHub keeps only one queued run, so
+            # runs for single watches could replace each other when several are added quickly.
+            self.run("gh", "workflow", "run", "scan.yml", *(["-R", self.repo] if self.repo else []), *([] if b.get("all_due") else ["-f", f"watch={b['id']}"]))
+            return dict(message="Scan started on GitHub. Prices usually appear here within a few minutes.")
+        if not self.demo and not os.environ.get("SERPAPI_KEY"): raise Problem("Set SERPAPI_KEY before starting this page, or connect the folder to GitHub.")
+        a = self.app(demo_source() if self.demo else SerpApi(os.environ["SERPAPI_KEY"]))
+        try: al, pr = a.scan(b["id"])
+        finally: a.db.c.close()
+        if pr: raise Problem(pr[0][1])
+        return dict(message=f"Scan finished: {len(al)} new alert{'' if len(al) == 1 else 's'}.")
+
+    def refresh(self, b): self.pull(True); return dict(message="Up to date.")
+
+
+# --------------------------------------------------------------------- demo
+def demo_source():
+    t = date.today(); on = lambda n, wd: t + timedelta(n + (wd - (t + timedelta(n)).weekday()) % 7)
+    f = Fake([on(108, 3).isoformat(), on(205, 4).isoformat()]); f.scale = {"/m/kyoto": .9, "/m/copenhagen": .16, "/m/lima": 1.05}
+    return f
+
+
+def seed(root):
+    """Six weekly scans of three watches, on synthetic prices."""
+    t = date.today(); src = demo_source(); deals, src.deals = src.deals, set()
+    a = App(src, root, t - timedelta(42))
+    a.add("Cape Town", "long-weekend", "business-flights", long_haul=True)
+    a.add("Kyoto", "two-weeks", "standard-trip", long_haul=True, travellers=2, target_price=1700)
+    a.add("Copenhagen", "weekend", "economy-flights")
+    a.db.c.close()
+    for k in range(6, -1, -1):
+        src.deals, src.level = (deals if k == 0 else set()), 1 + .02 * (k % 3)
+        a = App(src, root, t - timedelta(7 * k)); a.s["monthly_call_cap"] = 10**6
+        if k == 6: a.watches[2]["added"] = a.today.isoformat()
+        a.scan(); a.db.c.close()
+
+
+# ------------------------------------------------------------------- server
+def handler(be, port):
+    hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def send(self, code, body, kind="application/json"):
+            data = body if isinstance(body, bytes) else json.dumps(body).encode()
+            self.send_response(code)
+            for k, v in (("Content-Type", kind + "; charset=utf-8"), ("Content-Length", str(len(data))), ("Cache-Control", "no-store"), ("X-Frame-Options", "DENY"),
+                         ("X-Content-Type-Options", "nosniff")): self.send_header(k, v)
+            self.end_headers(); self.wfile.write(data)
+        def allowed(self):          # refuse other websites open in the same browser
+            o = self.headers.get("Origin")
+            return self.headers.get("Host") in hosts and (o is None or o.removeprefix("http://") in hosts)
+        def do_GET(self):
+            if not self.allowed(): return self.send(403, {"error": "Refused"})
+            if self.path == "/": return self.send(200, (HERE / "ui.html").read_bytes(), "text/html")
+            if self.path == "/api/state": return self.answer(lambda b: be.state(), {})
+            self.send(404, {"error": "Not found"})
+        def do_POST(self):
+            if not self.allowed() or self.headers.get("Content-Type", "").split(";")[0] != "application/json": return self.send(403, {"error": "Refused"})
+            f = {"/api/preview": be.preview, "/api/add": be.add, "/api/change": be.change, "/api/scan": be.scan, "/api/refresh": be.refresh}.get(self.path)
+            if not f: return self.send(404, {"error": "Not found"})
+            try: b = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 100_000)) or b"{}"); assert isinstance(b, dict)
+            except (ValueError, AssertionError): return self.send(400, {"error": "Bad request"})
+            self.answer(f, b)
+        def answer(self, f, b):
+            try:
+                with LOCK: out = f(b)
+                self.send(200, out)
+            except (Problem, DataError, SystemExit) as e: self.send(400, {"error": str(e)})
+            except BrokenPipeError: pass
+            except Exception as e: self.send(500, {"error": f"{type(e).__name__}: {e}"})
+    return H
+
+
+def serve(port, demo=False, browser=True):
+    tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True) if demo else None
+    if demo: print("Preparing synthetic prices..."); seed(tmp.name)
+    be = Backend(demo, tmp.name if demo else HERE)
+    try: srv = ThreadingHTTPServer(("127.0.0.1", port), handler(be, port))
+    except OSError: raise SystemExit(f"Port {port} is in use. Try: python tripwatch.py ui --port {port + 1}")
+    print(f"Trip Watch is open at http://127.0.0.1:{port}  (Ctrl+C to stop)")
+    if browser: webbrowser.open(f"http://127.0.0.1:{port}")
+    try: srv.serve_forever()
+    except KeyboardInterrupt: print("\nStopped. Scheduled scans on GitHub are unaffected.")
+    finally:
+        srv.server_close()
+        if tmp: tmp.cleanup()

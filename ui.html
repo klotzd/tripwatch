@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Trip Watch</title><link rel="icon" href="data:,">
+<style>
+:root{color-scheme:light dark;--sky:#e6eef4;--sheet:#fff;--ink:#0f2740;--soft:#4d6277;--rule:#c5d3de;--below:#5b8fc4;--deal:#0a4f9c;--above:#b3bec8;--wash:#dbe8f3;--bad:#a5301c}
+@media(prefers-color-scheme:dark){:root{--sky:#0e1c2b;--sheet:#152739;--ink:#e8f0f7;--soft:#a3b6c7;--rule:#31475c;--below:#4a82ba;--deal:#8cc4ff;--above:#53687b;--wash:#1f3850;--bad:#ff9a85}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--sky);color:var(--ink);font:16px/1.5 "Avenir Next",Avenir,"Segoe UI Variable Text","Segoe UI",Optima,Candara,sans-serif;font-variant-numeric:tabular-nums}
+main,header{max-width:1080px;margin:auto;padding:0 24px}
+header{display:flex;flex-wrap:wrap;gap:4px 24px;justify-content:space-between;align-items:baseline;padding-top:22px}
+h1{font-size:18px;margin:0;font-weight:700}h2{font-size:20px;margin:44px 0 12px}h3{font-size:24px;line-height:1.2;margin:0;font-weight:600}
+p{margin:0}.soft{color:var(--soft);font-size:14px}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer;border:0;background:none;padding:4px 0;text-decoration:underline;text-underline-offset:3px;text-decoration-color:var(--rule)}
+button:hover{text-decoration-color:currentColor}button:disabled{opacity:.55;cursor:default}
+:focus-visible{outline:3px solid var(--below);outline-offset:3px;border-radius:2px}
+#compose{padding:44px 0 0}
+.sentence{font-size:clamp(25px,4.3vw,42px);line-height:1.6;font-weight:500;letter-spacing:-.015em}
+.sentence input,.sentence select{background:none;border:0;border-bottom:3px solid var(--deal);border-radius:0;padding:0 2px;font-weight:650;color:var(--deal);max-width:100%}
+.sentence input{width:min(100%,9.5em)}.sentence input::placeholder{color:var(--below);opacity:1;font-weight:500}
+.sentence select{appearance:none;field-sizing:content;cursor:pointer;padding-right:.75em;background:linear-gradient(45deg,transparent 50%,var(--deal) 50%) right .3em top 58%/.2em .2em no-repeat,linear-gradient(-45deg,transparent 50%,var(--deal) 50%) right .11em top 58%/.2em .2em no-repeat}
+.sentence option{font-size:16px;color:var(--ink);background:var(--sheet)}
+.go{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:center;margin-top:18px}
+.primary{background:var(--deal);color:var(--sheet);text-decoration:none;font-weight:650;padding:11px 22px;border-radius:4px}
+.go label,.opts .check{display:flex;gap:8px;align-items:center}input[type=checkbox]{width:18px;height:18px;accent-color:var(--deal)}
+#preview{margin-top:14px;max-width:76ch;min-height:3em}
+details>summary{cursor:pointer;color:var(--soft);font-size:14px;width:max-content;max-width:100%}
+.opts{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:14px 22px;padding:16px 0 4px}
+.opts label:not(.check){display:block;font-size:14px;color:var(--soft)}
+.opts input:not([type=checkbox]),.opts select{display:block;width:100%;margin-top:3px;padding:8px 10px;background:var(--sheet);border:1px solid var(--rule);border-radius:4px;font-size:16px;color:var(--ink)}
+#msg{margin-top:12px;font-weight:600;min-height:1.5em}.bad{color:var(--bad)}
+#alerts article{display:grid;grid-template-columns:minmax(150px,auto) 1fr;gap:4px 28px;background:var(--deal);color:var(--sheet);padding:18px 24px;margin-bottom:2px}
+#alerts .big{font-size:30px;line-height:1.15;font-weight:650}#alerts ul{margin:6px 0 0;padding-left:18px;font-size:14px}#alerts a{color:inherit}
+.watch{background:var(--sheet);padding:22px 24px 14px;margin-bottom:14px}
+.top{display:flex;flex-wrap:wrap;gap:8px 32px;justify-content:space-between}.now{text-align:right}.now b{font-size:24px;font-weight:650;line-height:1.2}
+.plot{position:relative;margin-top:14px;touch-action:pan-y}.plot svg{display:block;width:100%;overflow:visible}.plot text{fill:var(--soft);font-size:12px}
+.tip{position:absolute;top:0;pointer-events:none;background:var(--ink);color:var(--sheet);font-size:13px;line-height:1.4;padding:7px 10px;border-radius:3px;white-space:nowrap;z-index:2}
+.foot{display:flex;flex-wrap:wrap;gap:4px 20px;align-items:baseline;font-size:14px;margin-top:8px}.foot .soft{flex:1 1 420px}
+.aform{border-top:1px solid var(--rule);margin-top:14px}.aform .go{margin:12px 0}
+.paused h3,.paused .plot,.paused .now{opacity:.5}
+.key{display:flex;flex-wrap:wrap;gap:4px 18px;font-size:13px;color:var(--soft);margin-top:4px}.key i{display:inline-block;width:10px;height:10px;margin-right:6px}
+table{border-collapse:collapse;font-size:14px;margin:8px 0;width:100%}td,th{text-align:left;padding:5px 14px 5px 0;border-bottom:1px solid var(--rule)}.scroll{overflow-x:auto}
+.empty{border-top:1px solid var(--rule);padding:16px 0}
+#sched{margin:44px auto 60px;border-top:1px solid var(--rule);padding-top:16px;max-width:none}#sched p{max-width:76ch}
+@media(max-width:600px){main,header{padding-left:16px;padding-right:16px}.watch{padding:18px 16px 12px;margin-left:-16px;margin-right:-16px}.now{text-align:left}#alerts article{grid-template-columns:1fr;margin-left:-16px;margin-right:-16px;padding:16px}}
+</style></head><body>
+<header><h1>Trip Watch</h1><p class="soft" id="meta"></p></header>
+<main>
+<form id="compose" autocomplete="off">
+ <div class="sentence">Watch <input name="destination" aria-label="Destination" placeholder="destination" required maxlength="80"> for <select name="trip" aria-label="Trip type"></select>, looking at <select name="category" aria-label="Category"></select>.</div>
+ <div class="go"><button class="primary" id="submit">Start watching</button><label><input type="checkbox" name="long_haul"> Long haul, overnight flight out</label></div>
+ <p id="preview" class="soft" aria-live="polite"></p>
+ <details><summary>More options</summary><div class="opts">
+  <label>Flying from<input name="origin" placeholder="London, all airports"></label>
+  <label>Travellers<input name="travellers" type="number" min="1" max="9" value="1"></label>
+  <label>Leave on or after<input name="from" type="date"></label>
+  <label>Leave on or before<input name="to" type="date"></label>
+  <label>Alert when at least this % below normal<input name="disc" type="number" min="1" max="99"></label>
+  <label>and saving at least this much per person<input name="min_saving" type="number" min="0"></label>
+  <label>Or whenever it costs this much per person or less<input name="target" type="number" min="1" placeholder="No target price"></label>
+  <label>Scan<select name="every_days"><option value="1">every day</option><option value="3">every 3 days</option><option value="7">every week</option><option value="14">every 2 weeks</option></select></label>
+  <label>Only these hotels, separated by ;<input name="hotels" placeholder="Picked automatically"></label>
+  <label class="check"><input type="checkbox" name="direct"> Direct flights only</label>
+  <label class="check"><input type="checkbox" name="target_only"> Only alert at my target price</label>
+ </div></details>
+ <p id="msg" role="status"></p>
+</form>
+<section id="alerts" hidden><h2>Worth booking now</h2><div></div></section>
+<section><h2>What you're watching</h2><div id="list"></div></section>
+<section id="sched"><p id="schedtext" class="soft"></p></section>
+</main>
+<script>
+const $=(s,r=document)=>r.querySelector(s),F=$('#compose'),E=(t,a={},...k)=>{const n=document.createElement(t);for(const[x,v]of Object.entries(a))x.startsWith('on')?n[x]=v:v!==false&&v!=null&&n.setAttribute(x,v===true?'':v);n.append(...k.filter(x=>x!=null));return n}
+const sv=(t,a={},x)=>{const n=document.createElementNS('http://www.w3.org/2000/svg',t);for(const[k,v]of Object.entries(a))n.setAttribute(k,v);if(x!=null)n.textContent=x;return n}
+let S,open=new Set;const day=(s,o={day:'numeric',month:'short'})=>new Date(s+'T12:00').toLocaleDateString('en-GB',o),wd={weekday:'short',day:'numeric',month:'short',year:'numeric'}
+const money=x=>new Intl.NumberFormat('en-GB',{style:'currency',currency:S.currency,maximumFractionDigits:0}).format(x),words=s=>s.replace(/(\d)-star/,'$1_star').replaceAll('-',' ').replace('_','-')
+const pct=d=>d==null?'no':Math.abs(Math.round(d*100))+'% '+(d>=0?'below':'above'),cad=n=>n==1?'every day':n==7?'every week':n==14?'every 2 weeks':`every ${n} days`
+async function api(p,b){let r;try{r=await fetch('/api/'+p,b?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}:{})}catch{throw Error('This page has lost its connection. Start it again with: python tripwatch.py ui')}
+ const j=await r.json();if(!r.ok)throw Error(j.error);return j}
+const say=(t,bad)=>{$('#msg').textContent=t;$('#msg').className=bad?'bad':''}
+function form(){const v=n=>F.elements[n].value.trim(),c=n=>F.elements[n].checked,b={destination:v('destination'),trip:v('trip'),category:v('category'),long_haul:c('long_haul'),direct:c('direct'),origin:v('origin'),travellers:v('travellers'),from:v('from'),to:v('to'),every_days:v('every_days'),hotel_names:v('hotels').split(';').map(x=>x.trim()).filter(Boolean)}
+ if(v('disc'))b.min_discount=v('disc')/100;if(v('min_saving')!=='')b.min_saving=v('min_saving');if(v('target'))b.target_price=v('target');b.target_only=c('target_only');return b}
+const range=d=>d.length>1?d[0]+' to '+d.at(-1):d[0]
+function sums(r){let s=`Out ${range(r.depart)}, back ${range(r.return)}, ${r.days.length>2?r.days[0]+' to '+r.days.at(-1):r.days.join(' or ')} days.`;if(r.cabin)s+=` ${r.max_stops?'Up to '+r.max_stops+' stop':'Direct only'}, up to ${r.max_outbound_hours} hours out.`;return s}
+const alertRule=(w,r)=>{const t=+w.target_price,d=`at ${Math.round(r.min_discount*100)}% below normal${+r.min_saving?` and ${money(r.min_saving)} saved per person`:''}`;return t?`Alerts at ${money(t)} per person or less${w.target_only?'':', or '+d}.`:`Alerts ${d}.`};let pt,pn=0;function preview(){clearTimeout(pt);pt=setTimeout(async()=>{const me=++pn;try{const p=await api('preview',form());if(me!=pn)return;const r=p.rules
+ $('#preview').textContent=`${sums(r)} ${alertRule(form(),r)} Uses about ${p.monthly} searches a month; your other watches use ${S.monthly} of ${S.cap}.`+(p.monthly+S.monthly>S.cap?' That is over your limit, so some scans will wait.':'')
+ F.elements.disc.placeholder=Math.round(r.min_discount*100);F.elements.min_saving.placeholder=r.min_saving;$('#preview').classList.remove('bad')}catch(e){if(me==pn){$('#preview').textContent=e.message;$('#preview').classList.add('bad')}}},120)}
+function chart(w){const box=E('div',{class:'plot',tabindex:0,role:'img','aria-label':`Price against normal by departure date for ${w.destination}. Use the arrow keys to read dates, or open the table.`}),draw=()=>{
+ const W=box.clientWidth;if(!W)return;const H=170,L=44,B=22,T=16;let P=w.prices.filter(x=>x.normal)
+ if(W<620){const m=new Map;for(const x of P){const k=Math.floor(Date.parse(x.out)/6048e5);if(!m.has(k)||m.get(k).disc<x.disc)m.set(k,x)}P=[...m.values()]}
+ const t0=Date.parse(P[0].out),t1=Math.max(Date.parse(P.at(-1).out),t0+864e5),th=w.rules.min_discount,dn=Math.min(.9,Math.max(th*1.35,...P.map(x=>x.disc+.04))),up=Math.min(.5,Math.max(.12,...P.map(x=>-x.disc)))
+ const X=d=>L+5+(Date.parse(d)-t0)/(t1-t0)*(W-L-10),Y=d=>T+(up+Math.max(-up,Math.min(dn,d)))/(up+dn)*(H-T-B),g=sv('svg',{height:H,viewBox:`0 0 ${W} ${H}`}),bw=Math.max(1.5,Math.min(5,(W-L)/P.length*.62))
+ for(const x of P){const y=Y(x.disc),z=Y(0),h=Math.max(1,Math.abs(y-z));g.append(sv('rect',{x:X(x.out)-bw/2,y:Math.min(y,z),width:bw,height:h,rx:Math.min(2,bw/2),fill:`var(--${x.hit?'deal':x.disc>0?'below':'above'})`}));if(x.hit)g.append(sv('circle',{cx:X(x.out),cy:y,r:5,fill:'var(--deal)',stroke:'var(--sheet)','stroke-width':2}))}
+ g.append(sv('line',{x1:L,x2:W,y1:Y(0),y2:Y(0),stroke:'var(--ink)','stroke-width':1}),sv('line',{x1:L,x2:W,y1:Y(th),y2:Y(th),stroke:'var(--deal)','stroke-width':1,'stroke-dasharray':'4 4'}),sv('text',{x:0,y:Y(0)+4},'normal'),sv('text',{x:0,y:Y(th)+4},`−${Math.round(th*100)}%`))
+ let last=-99,first;for(let d=new Date(t0);d<=t1;d=new Date(d.getFullYear(),d.getMonth()+1,1,12)){const s=d.toISOString().slice(0,10);if(Date.parse(s)<t0)continue;const x=X(s);if(x-last>(last==first?72:46)&&x<W-30){g.append(sv('text',{x,y:H-4},d.toLocaleDateString('en-GB',{month:'short'})+(d.getMonth()==0?' '+d.getFullYear():'')));last=x;first??=x}}
+ const cur=sv('line',{y1:T,y2:H-B,stroke:'var(--ink)','stroke-width':1,visibility:'hidden'});g.append(cur);const tip=E('div',{class:'tip',hidden:true});box.replaceChildren(g,tip);let i=-1
+ const show=k=>{i=Math.max(0,Math.min(P.length-1,k));const x=P[i],a=X(x.out);cur.setAttribute('x1',a);cur.setAttribute('x2',a);cur.setAttribute('visibility','visible');tip.replaceChildren(E('strong',{},`${money(x.total)}, ${pct(x.disc)} normal`),E('br'),`${day(x.out,wd)} to ${day(x.back,wd)}`,E('br'),`Normal ${money(x.normal)}`,...(x.item!='Flights'?[E('br'),x.item]:[]));tip.hidden=false;tip.style.left=Math.max(0,Math.min(W-tip.offsetWidth,a+(a>W/2?-tip.offsetWidth-10:10)))+'px'}
+ const hide=()=>{tip.hidden=true;cur.setAttribute('visibility','hidden')}
+ box.onpointermove=e=>{const x=e.clientX-box.getBoundingClientRect().left;let b=0;P.forEach((p,k)=>{if(Math.abs(X(p.out)-x)<Math.abs(X(P[b].out)-x))b=k});show(b)};box.onpointerleave=hide;box.onblur=hide
+ box.onkeydown=e=>{const m={ArrowRight:1,ArrowLeft:-1}[e.key];if(m){e.preventDefault();show(i<0?0:i+m)}else if(e.key=='Escape')hide()}};new ResizeObserver(draw).observe(box);return box}
+function table(w){const P=[...w.prices].sort((a,b)=>b.disc-a.disc).slice(0,15),d=E('details',{open:open.has(w.id)},E('summary',{},'Best 15 dates as a table'),E('div',{class:'scroll'},E('table',{},E('thead',{},E('tr',{},...['Out','Back','Per person','Normal','Against normal',...(w.rules.hotel_class?['Hotel']:[])].map(x=>E('th',{scope:'col'},x)))),E('tbody',{},...P.map(x=>E('tr',{},...[day(x.out,wd),day(x.back,wd),money(x.total),x.normal?money(x.normal):'–',x.normal?pct(x.disc):'–',...(w.rules.hotel_class?[x.item]:[])].map(c=>E('td',{},c))))))));d.ontoggle=()=>d.open?open.add(w.id):open.delete(w.id);return d}
+async function act(b,busy,f){const t=b.textContent;b.disabled=true;b.textContent=busy;say('');try{const r=await f();await load();say(r.message)}catch(e){await load().catch(()=>{});say(e.message,true);$('#msg').scrollIntoView({block:'center'})}finally{b.disabled=false;b.textContent=t}}
+function card(w){const best=w.prices.reduce((a,x)=>!a||x.disc>a.disc?x:a,null),low=Math.min(...w.prices.map(x=>x.total)),run=w.status=='active',prov=best&&best.kind=='provisional'
+ const btn=(t,busy,f)=>E('button',{type:'button',onclick:e=>act(e.target,busy,f)},t),rm=E('button',{type:'button',onclick:e=>{if(rm.dataset.sure)return act(rm,'Removing',()=>api('change',{id:w.id,action:'remove'}));rm.dataset.sure=1;rm.textContent='Remove for good?';setTimeout(()=>{delete rm.dataset.sure;rm.textContent='Remove'},4000)}},'Remove')
+ const edit=()=>{const inp=(t,k,v,ph)=>{const n=E('input',{type:'number',min:k=='saving'?0:1,max:k=='below'?99:false,step:'any',value:v??'',placeholder:ph});return[n,E('label',{},t,n)]},pc=v=>v==null?null:+(v*100).toFixed(1)
+  const[a,al]=inp('Alert at this % below normal','below',pc(w.min_discount),pc(w.defaults.min_discount)),[b,bl]=inp('and saving this much per person','saving',w.min_saving,w.defaults.min_saving),[c,cl]=inp('Or at this price per person or less','target',w.target_price,'No target price'),o=E('input',{type:'checkbox',checked:!!w.target_only})
+  const f=E('form',{class:'aform',onsubmit:e=>{e.preventDefault();act(f.querySelector('.primary'),'Saving',()=>api('change',{id:w.id,action:'alerts',min_discount:a.value===''?null:a.value/100,min_saving:b.value,target_price:c.value,target_only:o.checked}))}},E('div',{class:'opts'},al,bl,cl,E('label',{class:'check'},o,'Only alert at my target price')),E('p',{class:'soft'},`Leave a box empty to use the usual setting for ${words(w.category)}.`),E('div',{class:'go'},E('button',{class:'primary'},'Save alert settings'),E('button',{type:'button',onclick:()=>{f.remove();tb.disabled=false;tb.focus()}},'Cancel')))
+  tb.disabled=true;tb.closest('.foot').before(f);a.focus()},tb=E('button',{type:'button',onclick:edit},'Alert settings')
+ const when=w.ended?'Its dates have passed, so it is no longer scanned.':!run?w.status[0].toUpperCase()+w.status.slice(1)+'.':S.mode=='connected'?(w.due<=S.today?'Due at the next daily run.':`Next scan ${day(w.due)}.`):S.mode=='demo'?`Next scan ${day(w.due)}.`:'Scans only when you press Scan now.'
+ return E('article',{class:'watch'+(run?'':' paused')},E('div',{class:'top'},E('div',{},E('h3',{},w.destination),E('p',{},`${words(w.trip)[0].toUpperCase()+words(w.trip).slice(1)}, ${words(w.category)}${w.travellers>1?`, ${w.travellers} people`:''}${w.direct?', direct':''}`),E('p',{class:'soft'},sums(w.rules)+(w.from||w.to?` Leaving ${w.from?'from '+day(w.from,wd):''} ${w.to?'until '+day(w.to,wd):''}.`:'')),E('p',{class:'soft'},alertRule(w,w.rules))),
+  best?E('div',{class:'now'},E('b',{},money(best.total)),E('p',{},best.normal?`${pct(best.disc)} normal`:'No normal price yet'),E('p',{class:'soft'},`${day(best.out)} to ${day(best.back,{day:'numeric',month:'short',year:'numeric'})}`),w.target_price?E('p',{class:'soft'},low<=w.target_price?`Target of ${money(w.target_price)} reached`:`Cheapest is ${money(low)}, ${money(low-w.target_price)} above your target`):null):null),
+  w.prices.some(x=>x.normal)?chart(w):w.prices.length?E('p',{class:'empty soft'},'Too few comparable dates to say what is normal. Prices are in the table.'):E('p',{class:'empty soft'},'No prices yet. They appear here after the first scan.'),
+  w.error?E('p',{class:'bad'},`Last scan failed: ${w.error}`):null,w.prices.length?table(w):null,
+  E('div',{class:'foot'},E('span',{class:'soft'},[w.last_ok?`Scanned ${day(w.last_ok)}, ${cad(w.every_days)}. ${when}`:when,prov?`Provisional: “normal” is only today's other dates until about five weekly scans are in.`:'',w.dest_resolved?`Searching ${w.dest_resolved}.`:'',w.hotels.length?`Hotels: ${w.hotels.join(', ')}.`:''].filter(Boolean).join(' ')),
+   tb,run?btn('Scan now','Scanning',()=>api('scan',{id:w.id})):null,btn(run?'Pause':'Resume',run?'Pausing':'Resuming',()=>api('change',{id:w.id,action:run?'pause':'resume'})),rm))}
+function render(){$('#meta').textContent=(S.mode=='demo'?'Demo with synthetic prices. ':'')+`${S.used} of ${S.cap} searches used this month`
+ const A=S.alerts;$('#alerts').hidden=!A.length;$('#alerts div').replaceChildren(...A.map(a=>E('article',{},E('div',{},E('div',{class:'big'},money(a.total)),E('div',{},a.normal?`${pct(1-a.total/a.normal)} normal`:'At your target')),E('div',{},E('h3',{},a.destination),E('div',{},`${day(a.out,wd)} to ${day(a.back,wd)}`),E('ul',{},...a.detail.map(d=>{const m=d.match(/^\[(.+)\]\((https:\/\/[^)]+)\)$/);return E('li',{},m?E('a',{href:m[2],target:'_blank',rel:'noopener'},m[1]):d)}),E('li',{},`Price confirmed ${day(a.day)}. ${a.kind=='established'?'Compared with earlier scans.':a.kind=='provisional'?'Provisional: compared only with other dates that day.':''}`))))))
+ $('#list').replaceChildren(...(S.watches.length?[E('div',{class:'key',style:'margin-bottom:10px'},...[['deal','Low enough to alert'],['below','Below normal'],['above','Above normal']].map(([c,t])=>E('span',{},E('i',{style:`background:var(--${c})`}),t)),E('span',{},'Each bar is one departure date')),...S.watches.map(card)]:[E('p',{class:'empty'},'Nothing yet. Fill in the sentence above to start your first watch.')]))
+ const t=$('#schedtext');t.className=S.sync_error?'bad':'soft';t.replaceChildren(S.sync_error?`Couldn't sync with GitHub, so this may be out of date. ${S.sync_error} `:{connected:'GitHub checks every morning at about 05:17 UTC and scans whichever watches are due. This computer can be off. '+(S.summary_day?`Alerts are emailed as they are found, and a summary every ${{Mon:'Monday',Tue:'Tuesday',Wed:'Wednesday',Thu:'Thursday',Fri:'Friday',Sat:'Saturday',Sun:'Sunday'}[S.summary_day]}. `:'Alerts are emailed as they are found. '),local:(S.unshared?"Nothing is scheduled. This folder's GitHub repository is public, or the gh tool couldn't confirm it is private, so your trips stay on this computer. Scans":"Nothing is scheduled: this folder isn't connected to GitHub, so scans run only when you press Scan now. ")+(S.has_key?'':'SERPAPI_KEY is also not set, so scans will not work yet. '),demo:'These prices are made up. The real version scans on GitHub every morning. '}[S.mode],S.mode=='connected'?E('button',{type:'button',onclick:e=>act(e.target,'Checking',()=>api('refresh',{}))},'Check for new results'):'')}
+async function load(){S=await api('state');if(!F.elements.trip.options.length){S.trips.forEach(t=>F.elements.trip.append(new Option((/^(one|two|three|four|\d)/.test(t)?'':'a ')+words(t),t)));S.categories.forEach(c=>F.elements.category.append(new Option(words(c.id),c.id)));F.elements.trip.value=S.trips[0];F.elements.category.value=S.categories.some(c=>c.id=='business-flights')?'business-flights':S.categories[0].id;F.elements.every_days.value=S.every_days}render();preview()}
+F.oninput=preview;F.onsubmit=e=>{e.preventDefault();act($('#submit'),'Adding',async()=>{const r=await api('add',form());F.elements.destination.value='';return r})}
+load().catch(e=>say(e.message,true));setInterval(()=>{if(S&&S.mode=='connected'&&!document.hidden&&!document.activeElement.closest?.('#list'))api('state').then(s=>{if(JSON.stringify(s)!=JSON.stringify(S)){S=s;render()}}).catch(()=>{})},9e4)
+</script></body></html>

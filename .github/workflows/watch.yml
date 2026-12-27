@@ -1,0 +1,74 @@
+name: Add or change a watch
+on:
+  workflow_dispatch:
+    inputs:
+      action: { type: choice, options: [add, pause, resume, remove, alerts], default: add }
+      destination: { description: "Destination (or the watch ID, for any action except add)", required: true }
+      trip: { description: "Trip type", type: choice, options: [long-weekend, weekend, one-week, two-weeks] }
+      category: { description: "Category", type: choice, options: [business-flights, premium-economy-flights, economy-flights, hotel-4-star, hotel-5-star, standard-trip, luxury-trip] }
+      long_haul: { description: "Long haul (overnight outbound)", type: boolean, default: false }
+      direct: { description: "Direct flights only", type: boolean, default: false }
+      origin: { description: "From (blank = London)", required: false }
+      travellers: { description: "Travellers", default: "1" }
+      hotels: { description: "Specific hotels, separated by ; (optional)", required: false }
+      dates: { description: "Only between, e.g. 2027-03-01 2027-06-30 (optional)", required: false }
+      target: { description: "Target price per person (optional)", required: false }
+      target_only: { description: "Only alert at the target price", type: boolean, default: false }
+      below: { description: "Alert at this % below normal (blank = category setting)", required: false }
+      saving: { description: "and saving at least this much per person (blank = category setting). For action 'alerts': blank = no change, default = reset", required: false }
+permissions: { contents: write, issues: write }
+concurrency: { group: tripwatch }
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Only run in a private copy
+        id: guard
+        run: |
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" = true ]; then echo "ok=true" >> "$GITHUB_OUTPUT"
+          else echo "::error::This repository is public, so nothing is scanned or saved here. Set up a private copy: see README.md."; exit 1; fi
+        env: { GH_TOKEN: "${{ github.token }}" }
+      - uses: actions/checkout@v4
+        with: { ref: "${{ github.ref_name }}" }   # newest data, even if this run was queued
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Update the watch list
+        id: w
+        env:
+          ACTION: ${{ inputs.action }}
+          DEST: ${{ inputs.destination }}
+          TRIP: ${{ inputs.trip }}
+          CATEGORY: ${{ inputs.category }}
+          LONG: ${{ inputs.long_haul }}
+          DIRECT: ${{ inputs.direct }}
+          ORIGIN: ${{ inputs.origin }}
+          PAX: ${{ inputs.travellers }}
+          HOTELS: ${{ inputs.hotels }}
+          DATES: ${{ inputs.dates }}
+          BELOW: ${{ inputs.below }}
+          SAVING: ${{ inputs.saving }}
+          TARGET: ${{ inputs.target }}
+          TARGET_ONLY: ${{ inputs.target_only }}
+        run: |
+          alerts=()
+          if [ -n "$BELOW" ]; then alerts+=("--below=$BELOW"); fi
+          if [ -n "$SAVING" ]; then alerts+=("--saving=$SAVING"); fi
+          if [ -n "$TARGET" ]; then alerts+=("--target=$TARGET"); fi
+          if [ "$TARGET_ONLY" = true ]; then alerts+=(--target-only); fi
+          if [ "$ACTION" = alerts ]; then python tripwatch.py alerts "${alerts[@]}" -- "$DEST"; exit; fi
+          if [ "$ACTION" != add ]; then python tripwatch.py "$ACTION" "$DEST"; exit; fi
+          args=(--trip "$TRIP" --category "$CATEGORY" --travellers "$PAX")
+          if [ "$LONG" = true ]; then args+=(--long-haul); fi
+          if [ "$DIRECT" = true ]; then args+=(--direct); fi
+          if [ -n "$ORIGIN" ]; then args+=("--origin=$ORIGIN"); fi
+          if [ -n "$HOTELS" ]; then args+=("--hotels=$HOTELS"); fi
+          if [ -n "$DATES" ]; then read -r a b <<< "$DATES"; args+=("--from=$a" "--to=$b"); fi
+          python tripwatch.py add "${args[@]}" "${alerts[@]}" -- "$DEST"
+      - name: First scan
+        if: inputs.action == 'add'
+        run: python tripwatch.py scan --watch "$ID"
+        env: { SERPAPI_KEY: "${{ secrets.SERPAPI_KEY }}", ID: "${{ steps.w.outputs.id }}" }
+      - name: Save results and alert
+        if: always() && steps.guard.outputs.ok
+        run: bash save.sh
+        env: { GH_TOKEN: "${{ github.token }}" }
