@@ -1,6 +1,7 @@
 # Trip Watch: the idea
 
-*December 2026. Prices, competitors and suppliers were checked by web search in December 2026, not tested. Judgements are marked as such.*
+*Updated 27 December 2026. Competitors and suppliers were checked by web search in December 2026, not tested. Judgements are marked as such.
+To try the demo, see [README.md](README.md). If you were sent this for input, start with [the questions at the end](#input-wanted).*
 
 ## The pitch
 
@@ -14,6 +15,7 @@ set of dates is well below normal or reaches your target price.
 - **The whole cost.** Flight and hotel can be judged on their combined price.
 - **Alerts that explain themselves.** Each gives the dates, price, normal price, and how that normal was worked out.
 - **Checked before you hear about it.** Exact dates are priced again before an email is sent.
+- **It shows what your rules cost you.** Ask for direct flights on one airline, and it also prices other airlines and one-stop flights.
 - **Groups.** Compare several destinations for one trip, such as three cities for a spring weekend.
 - **Private and cheap to run.** The code is public. Your trips, prices and emails stay in your own private copy.
 
@@ -21,11 +23,23 @@ set of dates is well below normal or reaches your target price.
 
 ## Where it stands
 
-| Works on made-up prices | Not yet proven |
-|---|---|
-| Searches, groups, airline and alliance filter | Real prices from SerpApi, the data supplier |
-| "Normal" price, discount alerts, target prices | Whether the alert thresholds are right |
-| Local web page, phone form, weekly summary | Scheduled scans and emails on GitHub |
+| Works with real prices | Works on made-up prices only | Not yet known |
+|---|---|---|
+| Matching cities and airports | Hotels, and flight + hotel totals | Whether alerts find trips you would book |
+| Reading a year of fares | Scheduled scans and emails on GitHub | Whether the thresholds are right |
+| Live checks, and alerts shown on the page | Groups, weekly summary, phone form | How accurate prices are on ordinary dates |
+| Other airlines and stops, for comparison | "Normal" based on weeks of history | |
+
+### What the first live scans showed
+Three real searches, all flights, on one day. Too few to prove anything, but enough to change the product.
+
+- **The price calendar matched the live price in 4 of 5 checks.** All three direct flights matched to the pound. Of two one-stop trips, one
+  matched and one did not: the calendar price was 25% below any flight that could be found. So a calendar price is now treated as a
+  lead, not an offer. Both prices come through the same supplier, so this still needs comparing with Google Flights itself.
+- **Some fares are steps, not curves.** On one long-haul route, two-thirds of possible trips cost exactly the same lowest fare. "25%
+  below normal" would miss a 15% sale there. A target price works better, so the page now suggests one.
+- **Strict requests hide a lot.** One airline, direct only, had no prices for months of the year. That led to the
+  *other options* comparison, which showed what flying direct costs on that route.
 
 **The question that decides everything:** does it find trips you would book that free tools did not tell you about?
 A fair test is two or three such alerts in 6 to 8 weeks. If it finds none, stop or change direction.
@@ -44,13 +58,15 @@ defensible. Whole trips, personal rules and group decisions are better ground.
 ## How it could grow
 
 ### 1. Now: prove it
-- Run a live scan, and compare a few dates with Google Flights.
+- ~~Run a live scan.~~ Done. Next, compare ordinary and expensive dates with Google Flights, not just cheap ones.
 - Watch 3 to 5 trips you would really book, each with a target price.
 - Turn on the schedule in a private copy, and confirm that an email arrives.
 
 ### 2. Next few weeks: make it useful
 **Product**
-- Edit a search instead of removing and adding it again. Suggest a sensible target price.
+- Edit a search's trip, airline or dates instead of removing and adding it again.
+- Base the suggested target on past sales. Today it is simply 15% below the usual fare.
+- Let you choose whether other options can send alerts, and separate "another airline" from "with a stop".
 - Show "book, wait or ignore" on each alert, with *useful* and *not useful* buttons.
 - Email a group's alerts to the people in it, with opt-in and unsubscribe, and without your target prices or other trips.
 - Check return times, seats and cost for the whole party, and warn about mixed cabins.
@@ -58,6 +74,7 @@ defensible. Whole trips, personal rules and group decisions are better ground.
 
 **Under the bonnet**
 - Use Google's typical price range from day one, while price history builds up.
+- Learn which routes have fixed-step fares, and judge them by the lowest fare available, not the median.
 - Spend lookups where they matter: scan promising trips more often and quiet ones less.
 - Keep raw responses and near-misses, so thresholds can be tuned on evidence.
 - Use a proper email service, and send a warning if scans stop.
@@ -89,7 +106,8 @@ cheapest suitable home with hotels, per person, for the same dates.
   homes, not one property, and include cleaning fees.
 
 ### B. A travel agent that works from your list
-An AI agent reads your searches, works out what they have in common, and looks for a better version of the same trip:
+An AI agent reads your searches, works out what they have in common, and looks for a better version of the same trip. *Other options*
+is a small first step, with fixed rules and no AI: it relaxes the airline and the stops. The agent would go further:
 
 - **Another route:** a different departure airport, a stop on the way, or flying into one city and home from another.
 - **Another place:** "Lima is 10% above normal. Bogotá suits the same trip and is 30% below."
@@ -148,14 +166,27 @@ single user. The self-booking trip needs a long record of good alerts first. The
 | **Alerts are no better than Google's** | Run both side by side for 6 to 8 weeks |
 | **One supplier.** Google [dropped its case against SerpApi](https://ppc.land/google-drops-its-serpapi-lawsuit-after-363-days-and-two-dismissals/) in December 2026 but can file again | Keep the supplier easy to replace, and line up a second |
 | **Short sales are missed** by weekly scans | Scan promising trips more often |
-| **"Normal" is wrong**, so alerts lose trust | Record every alert and near-miss, then tune |
+| **"Normal" is wrong**, so alerts lose trust. Fixed-step fares already show how | Target prices now; record every alert and near-miss, then tune |
+| **Calendar prices that cannot be booked** | Always confirm live, and measure how often they disagree |
 | **Rules on selling travel**, if flights and hotels are sold or linked together | Take legal advice before earning from bookings |
-| **Too much building before any proof** | No new features until the live test passes |
+| **Too much building before any proof.** Already a temptation | Beyond fixes, no new features until the live test passes |
 
 ## Order of play
 
-1. Live scan, then 6 to 8 weeks of real alerts beside Google's.
+1. Compare prices with Google Flights, start scheduled scans, then 6 to 8 weeks of real alerts beside Google's.
 2. If it wins: group emails, homes and apartments, and feedback buttons.
 3. Then the travel agent, suggesting only.
 4. Then the year planner, tested by hand first.
 5. Hosting, booking and the auction only if people outside your own circle keep using it.
+
+## Input wanted
+
+Blunt answers are the most useful.
+
+1. **Would you use it?** Think of the last trip you booked. Would this have changed when, where or what you paid?
+2. **What do you use now**, and what would make you switch?
+3. **Try the demo.** Where did you hesitate, and what did you not believe?
+4. **Flights, or the whole trip?** Would you trust one combined flight and hotel price?
+5. **Alone or in a group?** Would you want your friends to get the same alert, or to vote on where to go?
+6. **What should it never do?** For example: book for you, read your calendar, or suggest places you did not ask for.
+7. **What is missing** that would matter more than anything listed here?
