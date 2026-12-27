@@ -94,6 +94,25 @@ class T(unittest.TestCase):
             self.assertEqual({q.get("include_airlines") for q in seen if q["engine"] == e}, {"ONEWORLD", None})
         best = lambda w: a.assess(w)[0]["total"]; self.assertEqual(best(a.watches[0]) - best(a.watches[1]), 40)      # histories kept apart
         self.assertIn("oneworld", a.watches[0]["id"]); self.assertRaises(SystemExit, a.add, "Lima", "weekend", "hotel-5-star", airlines="BA")
+    def test_group_is_all_or_nothing_and_emails_separately(self):
+        a = self.app(Fake(["2027-04-16"])); names = lambda: [w["destination"] for w in a.watches]
+        many = lambda d, **k: a.add_many(d, "weekend", "economy-flights", **k)
+        self.assertRaises(SystemExit, many, ["Rome", "Porto"]); many(["Lima"]); self.assertRaises(SystemExit, many, ["Rome", "Lima"], group="G"); self.assertEqual(names(), ["Lima"])
+        many(["Rome", " rome ", "Porto", ""], group="Spring  weekend"); many(["Oslo"], group="spring weekend"); self.assertEqual(names(), ["Lima", "Rome", "Porto", "Oslo"])
+        self.assertEqual({w.get("group") for w in a.watches}, {None, "Spring weekend"})
+        a.src.get = (lambda g: lambda **p: g(**p) if p["engine"] != "google_flights" else {"best_flights": [{"price": a.src.fare(p["outbound_date"], 1), "total_duration": 120, "flights": [{"airline": "Demo Air"}]}]})(a.src.get)
+        al, pr = a.scan(); self.assertEqual((len(al), pr), (4, [])); mails = a.db.mail(T0, "alert"); self.assertEqual(len(mails), 2)
+        self.assertTrue(mails[0][1].startswith("Spring weekend: ")); self.assertNotIn("Lima", mails[0][2]); self.assertIn("Lima", mails[1][2]); self.assertNotIn("Rome", mails[1][2])
+        s = a.db.mail(T0, "summary")[0]; self.assertIn("## Spring weekend", s[2]); self.assertIn("| Rome | £", s[2]); self.assertIn("Spring weekend: ", s[1])
+    def test_page_changes_a_whole_group_or_nothing(self):
+        self.app(Fake()); be = Backend(root=self.t.name); be.scan = lambda b: dict(message="")
+        self.assertIn("Rome and Porto in G", be.add(dict(destinations=["Rome", "Porto"], group="G", trip="weekend", category="economy-flights"))["message"])
+        ws = lambda: be.state()["watches"]; ids = [w["id"] for w in ws()]
+        be.change(dict(ids=ids, action="alerts", target_price="90", group="H")); self.assertEqual([(w["target_price"], w["group"]) for w in ws()], [(90, "H")] * 2)
+        with self.assertRaises(SystemExit): be.change(dict(ids=ids, action="alerts", target_price="-1", group="Z"))
+        self.assertEqual([w["group"] for w in ws()], ["H", "H"]); be.change(dict(ids=ids[:1], action="alerts", group="")); self.assertEqual([w["group"] for w in ws()], [None, "H"])
+        self.assertEqual(be.preview(dict(destinations=["A", "B", "C"], trip="weekend", category="economy-flights"))["monthly"], 3 * ws()[0]["monthly"])
+        be.change(dict(ids=ids, action="remove")); self.assertEqual(ws(), [])
     def test_target_only_ignores_discounts(self):
         self.assertEqual(self.ba(Fake(["2027-04-15"]), target_price=500, target_only=True).scan()[0], [])
         self.assertRaises(SystemExit, self.a.add, "X", "weekend", "economy-flights", target_only=True)

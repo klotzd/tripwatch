@@ -3,6 +3,8 @@
 prices materially below normal. Standard library only; Python 3.11+.
 
   python tripwatch.py add "Cape Town" --trip long-weekend --category business-flights --long-haul
+  python tripwatch.py add "Lisbon" "Rome" "Porto" --group "Spring weekend" --trip weekend --category economy-flights
+  python tripwatch.py group ID "Spring weekend"   (move one watch into a group; "" takes it out)
   python tripwatch.py list | pause ID | resume ID | remove ID 
   python tripwatch.py alerts ID [--below 30] [--saving 400] [--target 2500]   (change one watch; "default" resets)
   python tripwatch.py scan [--watch ID] [--force]
@@ -194,13 +196,44 @@ class App:
         w.setdefault("travellers", 1)
         check_alerts(w)
         same = lambda x: {k: x.get(k) for k in ("destination", "trip", "category", "origin", "long_haul", "direct", "travellers", "from", "to", "hotel_names", "airlines")}
-        if any(same(x) == same(w) for x in self.watches): raise SystemExit("That watch already exists. To change when it alerts you, use Alert settings on the watch.")
+        if any(same(x) == same(w) for x in self.watches): raise SystemExit(f"You already have this search for {w['destination']}. To change its alerts or group, use Settings on that search.")
         base = re.sub(r"[^a-z0-9]+", "-", f"{dest} {trip} {cat} {airline_label(w)}".lower()).strip("-"); i, n = base, 2
         while any(x["id"] == i for x in self.watches): i, n = f"{base}-{n}", n + 1
         w = {"id": i, **w, "status": "active", "added": self.today.isoformat()}
         if self.window(w)[0] > self.window(w)[1]: raise SystemExit("That date window contains no dates to scan.")
         self.watches.append(w); self.save()
         return w
+
+    def group_name(self, name):
+        """Tidy a group name, reusing the spelling of an existing group."""
+        name = " ".join((name or "").split())
+        if len(name) > 60: raise SystemExit("Keep the group name to 60 characters or fewer.")
+        if not name: return ""
+        return next((w["group"] for w in self.watches if w.get("group", "").lower() == name.lower()), name)
+
+    def set_group(self, w, name):
+        name = self.group_name(name)
+        if name: w["group"] = name
+        else: w.pop("group", None)
+
+    def add_many(self, dests, trip, cat, group="", **opt):
+        """One watch per destination, with the same settings. Either all are added or none."""
+        names = list({d.strip().lower(): d.strip() for d in reversed(dests) if d.strip()}.values())[::-1]; group = self.group_name(group)
+        if not names: raise SystemExit("Enter a destination.")
+        if len(names) > 10: raise SystemExit("Add up to 10 destinations at a time.")
+        if len(names) > 1 and not group: raise SystemExit("Give the group a name, so these destinations can be compared.")
+        if len(names) > 1 and opt.get("hotel_names"): raise SystemExit("Named hotels only work with one destination. Leave hotels empty, or add each destination separately.")
+        before = list(self.watches)
+        try: return [self.add(d, trip, cat, group=group, **opt) for d in names]
+        except SystemExit as e:
+            self.watches[:] = before; self.save()
+            raise SystemExit(f"Nothing was added. {e}" if len(names) > 1 else str(e)) from None
+
+    def by_group(self, watches):
+        """[(group name or "", its watches)]: groups in the order first added, then the ungrouped ones."""
+        out = {}
+        for w in watches: out.setdefault(w.get("group", ""), []).append(w)
+        return [(g, out[g]) for g in sorted(out, key=lambda g: not g)]
 
     def resolve(self, w):
         """Turn names into ids once, then keep them in resolved.json for inspection."""
@@ -418,15 +451,16 @@ class App:
         return alerts, problems
 
     def report(self, alerts, problems):
-        if alerts:
-            L = []
-            for w, x, det in alerts:
+        # One email per group, and one for everything ungrouped, so a group's alerts can be shared on their own.
+        for group, members in self.by_group([w for w, _, _ in alerts]):
+            L, mine = [], [a for a in alerts if a[0].get("group", "") == group]
+            for w, x, det in mine:
                 L += [f"## {self.headline(w, x)}",
                       f"{D(x['out']):%a %d %b %Y} to {D(x['back']):%a %d %b %Y} · {w['trip']} · {w['category']}{' · ' + airline_label(w) if w.get('airlines') else ''}", ""] + [f"- {d}" for d in det]
                 if x["normal"]: L.append(f"- Normal is c. {money(x['normal'], self.s)} per person")
                 L.append("- Too few comparable dates to say what is normal" if not x["normal"] else f"- Baseline: {x['kind']}, {x['n']} comparable prices" + ("" if x["kind"] == "established" else
                          ". **Provisional:** compared only with other dates seen today, not with price history")); L.append("")
-            self.db.post(self.today, "alert", self.headline(*alerts[0][:2]) + (f" (+{len(alerts) - 1} more)" if len(alerts) > 1 else ""), "\n".join(L))
+            self.db.post(self.today, "alert", (f"{group}: " if group else "") + self.headline(*mine[0][:2]) + (f" (+{len(mine) - 1} more)" if len(mine) > 1 else ""), "\n".join(L))
         self.status(problems)
 
     def headline(self, w, x):
@@ -451,15 +485,26 @@ class App:
         live = [w for w in self.watches if w["status"] == "active" and self.window(w)[0] <= self.window(w)[1]]
         if not live or (self.db.mail(since, "summary") and not force): return
         L, heads, wrong = ["Prices per person, from each watch's last scan. They are not re-checked live, so confirm before booking.", ""], [], dict(problems)
+        seen = {}
         for w in live:
-            L += [f"## {w['destination']}: {w['trip'].replace('-', ' ')}, {w['category'].replace('-', ' ')}{', ' + airline_label(w) if w.get('airlines') else ''}", ""]
             ls, = self.db.c.execute("select max(day) from scans where watch=? and note='ok'", (w["id"],)).fetchone()
             xs = [x for x in self.latest(w, ls) if x["out"] >= self.today.isoformat()]
+            seen[w["id"]] = ls, xs, min(xs, key=lambda x: x["total"], default=None)
+        for group, members in self.by_group(live):
+          rows = sorted(((seen[w["id"]][2], w) for w in members if seen[w["id"]][2]), key=lambda r: r[0]["total"])
+          if group:
+            L += [f"## {group}", "", "| Destination | Cheapest | Dates | Against normal |", "|---|---|---|---|"]
+            L += [f"| {w['destination']} | {money(x['total'], self.s)} | {D(x['out']):%a %d %b} to {D(x['back']):%a %d %b %Y} | {against(x)} |" for x, w in rows]
+            L += [f"| {w['destination']} | No prices yet | | |" for w in members if not seen[w["id"]][2]] + [""]
+            if rows: heads.append(f"{group}: {rows[0][1]['destination']} from {money(rows[0][0]['total'], self.s)}")
+          for w in members:
+            L += [f"{'###' if group else '##'} {w['destination']}: {w['trip'].replace('-', ' ')}, {w['category'].replace('-', ' ')}{', ' + airline_label(w) if w.get('airlines') else ''}", ""]
+            ls, xs, _ = seen[w["id"]]
             if w["id"] in wrong: L += [f"**Last scan failed:** {wrong[w['id']]}", ""]
             if not xs: L += ["No prices yet.", ""]; continue
             low, move = self.movement(w)
             if low is None: low = min(x["total"] for x in xs)
-            heads.append(f"{w['destination']} from {money(low, self.s)}")
+            if not group: heads.append(f"{w['destination']} from {money(low, self.s)}")
             L.append(f"- **Cheapest: {money(low, self.s)}**" + ("" if move is None else ", unchanged on a week earlier" if abs(move) < 1 else f", {'up' if move > 0 else 'down'} {money(abs(move), self.s)} on a week earlier for the same dates"))
             t = w.get("target_price")
             if t: L.append(f"- Your target is {money(t, self.s)}: " + ("reached" if low <= t else f"{money(low - t, self.s)} to go"))
@@ -576,7 +621,7 @@ def demo():
 # ---------------------------------------------------------------------- cli
 def main():
     P = argparse.ArgumentParser(description="Watch trips for prices materially below normal."); S = P.add_subparsers(dest="cmd", required=True)
-    p = S.add_parser("add"); p.add_argument("destination"); p.add_argument("--trip", required=True); p.add_argument("--category", required=True)
+    p = S.add_parser("add"); p.add_argument("destination", nargs="+", help="one or more; several need --group"); p.add_argument("--group", default=""); p.add_argument("--trip", required=True); p.add_argument("--category", required=True)
     p.add_argument("--origin", help="city name or airport code; default London"); p.add_argument("--long-haul", action="store_true")
     p.add_argument("--airline", default="", help="airlines or one alliance, e.g. \"BA, Iberia\" or oneworld")
     p.add_argument("--direct", action="store_true"); p.add_argument("--travellers", type=int, default=1, choices=range(1, 10))
@@ -589,6 +634,7 @@ def main():
     for k in ("--below", "--saving", "--target"): p.add_argument(k, type=num, default="keep", help='a number, or "default"')
     p.add_argument("--target-only", action=argparse.BooleanOptionalAction, default="keep")
     S.add_parser("send")
+    p = S.add_parser("group", help="move one watch into a group"); p.add_argument("id"); p.add_argument("name")
     for c in ("pause", "resume", "remove"): S.add_parser(c).add_argument("id")
     S.add_parser("list"); S.add_parser("demo")
     p = S.add_parser("ui"); p.add_argument("--demo", action="store_true"); p.add_argument("--port", type=int, default=8765); p.add_argument("--no-browser", action="store_true")
@@ -599,15 +645,14 @@ def main():
         import webui; return webui.serve(n.port, n.demo, not n.no_browser)
     app = App(SerpApi(os.environ.get("SERPAPI_KEY")) if n.cmd == "scan" else None)
     if n.cmd == "add":
-        w = app.add(n.destination, n.trip, n.category, origin=n.origin, airlines=n.airline, long_haul=n.long_haul, direct=n.direct, travellers=n.travellers, every_days=n.every, target_price=n.target, target_only=n.target_only,
+        new = app.add_many([d for a in n.destination for d in a.split(";")], n.trip, n.category, group=n.group, origin=n.origin, airlines=n.airline, long_haul=n.long_haul, direct=n.direct, travellers=n.travellers, every_days=n.every, target_price=n.target, target_only=n.target_only,
                     min_discount=n.below / 100 if n.below is not None else None, min_saving=n.saving,
                     hotel_names=[h.strip() for h in n.hotels.split(";") if h.strip()], **{"from": n.from_, "to": n.to})
-        print(f"Logged {w['id']}\n{app.cost(w)} calls per scan. All active watches: c. {app.monthly():.0f} of {app.s['monthly_call_cap']} calls a month.")
+        print(*(f"Logged {w['id']}" for w in new), sep="\n"); print(f"{sum(map(app.cost, new))} calls per scan. All active watches: c. {app.monthly():.0f} of {app.s['monthly_call_cap']} calls a month.")
         if app.monthly() > app.s["monthly_call_cap"]: print("WARNING: over the cap. Some scans will be delayed. Raise every_days, narrow dates or upgrade the plan.")
-        if os.environ.get("GITHUB_OUTPUT"): Path(os.environ["GITHUB_OUTPUT"]).open("a").write(f"id={w['id']}\n")
     elif n.cmd == "send": sys.exit(1 if app.send() else 0)
     elif n.cmd == "list":
-        for w in app.watches: print(f"{w['status']:8} {w['id']}  ({app.cost(w)} calls per scan)")
+        for w in app.watches: print(f"{w['status']:8} {w['id']}  ({app.cost(w)} calls per scan){'  group: ' + w['group'] if w.get('group') else ''}")
     elif n.cmd == "scan":
         al, pr = app.scan(n.watch, n.force); print(f"{len(al)} alert(s), {len(pr)} problem(s). See STATUS.md")
         for a, b in pr: print(f"PROBLEM {a}: {b}", file=sys.stderr)
@@ -616,6 +661,7 @@ def main():
         w = next((w for w in app.watches if w["id"] == n.id), None)
         if not w: sys.exit(f"No watch with id '{n.id}'. Run: python tripwatch.py list")
         if n.cmd == "remove": app.watches.remove(w)
+        elif n.cmd == "group": app.set_group(w, n.name)
         elif n.cmd == "alerts":
             new = {k: v for k, v in dict(min_discount=n.below / 100 if isinstance(n.below, float) else n.below, min_saving=n.saving, target_price=n.target, target_only=n.target_only).items() if v != "keep"}
             if "target_price" in new and new["target_price"] is None: new["target_only"] = None

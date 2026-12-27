@@ -44,7 +44,7 @@ send is retried on the next run for up to a week, and a failed scan shows as a f
 
 ## When each watch alerts you
 Every watch starts with its category's thresholds from `presets.toml`. Change them for one watch when adding it, or later
-with *Alert settings* on the page, the `alerts` action in the GitHub form, or:
+with *Settings* on the page, the `alerts` action in the GitHub form, or:
 ```
 python tripwatch.py alerts ID --below 30 --saving 400 --target 2500
 python tripwatch.py alerts ID --below default --target default      # back to the category setting, no target
@@ -71,6 +71,15 @@ python tripwatch.py add "Tokyo" --trip two-weeks --category business-flights --l
 python tripwatch.py add "Copenhagen" --trip weekend --category hotel-5-star --hotels "Hotel A; Hotel B"
 python tripwatch.py list | pause ID | resume ID | remove ID
 ```
+
+**Groups:** compare several destinations for the same kind of trip, under a name such as *Spring weekend*. Press *Add another
+destination* and name the group, or in a terminal:
+```
+python tripwatch.py add "Lisbon" "Rome" "Porto" --group "Spring weekend" --trip weekend --category economy-flights
+```
+The page and the weekly summary rank a group's destinations by price, and each group's alerts come in their own email. Each
+destination is a separate search, so three destinations use three times the lookups. To add one later, use *Add a
+destination* on the group. To move an existing search, use its *Settings*.
 
 **One airline or alliance:** choose it in the sentence, or use `--airline`. Give one alliance (oneworld, Star Alliance,
 SkyTeam), or one or more airlines by name or two-character code (`BA, Iberia`). "Normal" is then worked out from those fares

@@ -2,8 +2,9 @@ name: Add or change a watch
 on:
   workflow_dispatch:
     inputs:
-      action: { type: choice, options: [add, pause, resume, remove, alerts], default: add }
-      destination: { description: "Destination (or the watch ID, for any action except add)", required: true }
+      action: { type: choice, options: [add, pause, resume, remove, alerts, group], default: add }
+      destination: { description: "Destination, or several separated by ; (for any action except add: the watch ID)", required: true }
+      group: { description: "Group name (needed for several destinations; with action 'group', blank takes it out)", required: false }
       trip: { description: "Trip type", type: choice, options: [long-weekend, weekend, one-week, two-weeks] }
       category: { description: "Category", type: choice, options: [business-flights, premium-economy-flights, economy-flights, hotel-4-star, hotel-5-star, standard-trip, luxury-trip] }
       long_haul: { description: "Long haul (overnight outbound)", type: boolean, default: false }
@@ -44,6 +45,7 @@ jobs:
           DIRECT: ${{ inputs.direct }}
           ORIGIN: ${{ inputs.origin }}
           AIRLINES: ${{ inputs.airlines }}
+          GROUP: ${{ inputs.group }}
           PAX: ${{ inputs.travellers }}
           HOTELS: ${{ inputs.hotels }}
           DATES: ${{ inputs.dates }}
@@ -58,19 +60,21 @@ jobs:
           if [ -n "$TARGET" ]; then alerts+=("--target=$TARGET"); fi
           if [ "$TARGET_ONLY" = true ]; then alerts+=(--target-only); fi
           if [ "$ACTION" = alerts ]; then python tripwatch.py alerts "${alerts[@]}" -- "$DEST"; exit; fi
+          if [ "$ACTION" = group ]; then python tripwatch.py group -- "$DEST" "$GROUP"; exit; fi
           if [ "$ACTION" != add ]; then python tripwatch.py "$ACTION" "$DEST"; exit; fi
           args=(--trip "$TRIP" --category "$CATEGORY" --travellers "$PAX")
           if [ "$LONG" = true ]; then args+=(--long-haul); fi
           if [ "$DIRECT" = true ]; then args+=(--direct); fi
           if [ -n "$ORIGIN" ]; then args+=("--origin=$ORIGIN"); fi
+          if [ -n "$GROUP" ]; then args+=("--group=$GROUP"); fi
           if [ -n "$AIRLINES" ]; then args+=("--airline=$AIRLINES"); fi
           if [ -n "$HOTELS" ]; then args+=("--hotels=$HOTELS"); fi
           if [ -n "$DATES" ]; then read -r a b <<< "$DATES"; args+=("--from=$a" "--to=$b"); fi
           python tripwatch.py add "${args[@]}" "${alerts[@]}" -- "$DEST"
       - name: First scan
         if: inputs.action == 'add'
-        run: python tripwatch.py scan --watch "$ID"
-        env: { SERPAPI_KEY: "${{ secrets.SERPAPI_KEY }}", ID: "${{ steps.w.outputs.id }}" }
+        run: python tripwatch.py scan      # new watches are always due
+        env: { SERPAPI_KEY: "${{ secrets.SERPAPI_KEY }}" }
       - name: Save results and alert
         if: always() && steps.guard.outputs.ok
         run: bash save.sh

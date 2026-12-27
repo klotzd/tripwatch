@@ -11,11 +11,15 @@ from pathlib import Path
 from tripwatch import App, SerpApi, Fake, DataError, DAYS, HERE, D, set_alerts, parse_airlines, airline_label, AIRLINES, ALLIANCES
 
 LOCK = threading.RLock()
-FIELDS = ("destination", "trip", "category", "origin", "airlines", "long_haul", "direct", "travellers", "hotel_names",
+FIELDS = ("destination", "trip", "category", "origin", "airlines", "group", "long_haul", "direct", "travellers", "hotel_names",
           "from", "to", "every_days", "min_discount", "min_saving", "target_price", "target_only")
 
 
 class Problem(Exception): pass
+
+
+def listed(names):
+    names = list(names); return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
 
 
 class Backend:
@@ -57,7 +61,7 @@ class Backend:
         try:
             wm, db = a.wfile.stat().st_mtime_ns if a.wfile.exists() else 0, (self.root / "prices.sqlite").stat().st_mtime_ns
             alerts = [dict(day=d, watch=w, out=o, back=b, item=i, total=t, normal=n, kind=k, detail=json.loads(x or "[]"),
-                           destination=next((v["destination"] for v in a.watches if v["id"] == w), w))
+                           destination=next((v["destination"] for v in a.watches if v["id"] == w), w), group=next((v.get("group") for v in a.watches if v["id"] == w), None))
                       for d, w, o, b, i, t, n, k, x in a.db.c.execute("select * from alerts where day>=? order by rowid desc limit 20", ((a.today - timedelta(60)).isoformat(),))
                       if o >= a.today.isoformat()]
             shown = [self.watch(a, w, (wm, db)) for w in a.watches]
@@ -95,7 +99,7 @@ class Backend:
                                     kind=x["kind"], item=x["item"]) for x in sorted(best.values(), key=lambda x: x["out"]) if x["out"] >= a.today.isoformat()]
         n, = a.db.c.execute("select count(distinct day) from scans where watch=? and note='ok'", (w["id"],)).fetchone()
         due = max(a.today, D(ls) + timedelta(a.every(w))).isoformat() if ls else a.today.isoformat()
-        return {**{k: w.get(k) for k in ("id", "status", "destination", "trip", "category", "long_haul", "direct", "travellers", "from", "to", "target_price", "target_only", "min_discount", "min_saving", "dest_resolved", "origin_resolved")},
+        return {**{k: w.get(k) for k in ("id", "status", "destination", "group", "trip", "category", "long_haul", "direct", "travellers", "from", "to", "origin", "target_price", "target_only", "min_discount", "min_saving", "dest_resolved", "origin_resolved")},
                 **self.describe(a, w), "defaults": {k: a.cats[w["category"]][k] for k in ("min_discount", "min_saving")}, "hotels": [h["name"] for h in w.get("hotels", [])], "ended": a.window(w)[0] > a.window(w)[1], "last_ok": ls, "scans": n, "due": due,
                 "error": last[1] if last and last[1] != "ok" else "", "prices": self.cache[key]}
 
@@ -118,35 +122,43 @@ class Backend:
             w = {"travellers": 1, **self.clean(b)}
             if w.get("trip") not in a.trips or w.get("category") not in a.cats: raise Problem("Choose a trip type and a category.")
             w["airlines"] = parse_airlines(w.get("airlines"))
-            return self.describe(a, w)
+            d, n = self.describe(a, w), max(1, len(self.names(b)))
+            return {**d, "count": n, "monthly": d["monthly"] * n}
         except ValueError: raise Problem("Dates must be real calendar dates.") from None
         finally: a.db.c.close()
 
+    @staticmethod
+    def names(b):
+        return [str(d) for d in b.get("destinations") or [b.get("destination") or ""] if str(d).strip()]
+
     def add(self, b):
-        self.pull(True); a = self.app(); w = self.clean(b)
-        try: new = a.add(w.pop("destination", ""), w.pop("trip", ""), w.pop("category", ""), **w)
+        self.pull(True); a = self.app(); w = self.clean(b); w.pop("destination", None)
+        try: new = a.add_many(self.names(b), w.pop("trip", ""), w.pop("category", ""), **w)
         finally: a.db.c.close()
-        self.push(f"Watch {new['id']}")
-        try: msg = self.scan({"id": new["id"], "all_due": True})["message"]
-        except Problem as e: msg = f"Its first scan hasn't run: {e}"
-        return dict(id=new["id"], message=f"Watching {new['destination']}. {msg}")
+        self.push(f"Watch {', '.join(w['id'] for w in new)}"); ids = [w["id"] for w in new]
+        try: msg = self.scan({"ids": ids, "all_due": True})["message"]
+        except Problem as e: msg = f"The first scan had a problem: {e}"
+        return dict(id=ids[0], message=f"Watching {listed(w['destination'] for w in new)}{' in ' + new[0]['group'] if new[0].get('group') else ''}. {msg}")
 
     def change(self, b):
         self.pull(True); a = self.app()
         try:
-            w = next((w for w in a.watches if w["id"] == b.get("id")), None)
-            if not w: raise Problem("That watch no longer exists.")
-            act = b.get("action")
+            ids = b.get("ids") or [b.get("id")]; ws = [w for w in a.watches if w["id"] in ids]; act = b.get("action")
+            if not ws: raise Problem("That search no longer exists.")
+            for w in ws: self.change_one(a, w, act, b)
+            a.save()                                      # only reached if every change was valid
+        finally: a.db.c.close()
+        self.push(f"{act} {', '.join(w['id'] for w in ws)}")
+        return dict(message={"remove": "Removed", "pause": "Paused", "resume": "Resumed", "alerts": "Settings saved for"}[act] + f" {listed(w['destination'] for w in ws)}.")
+
+    def change_one(self, a, w, act, b):
             if act == "remove": a.watches.remove(w)
             elif act in ("pause", "resume"): w["status"] = "paused" if act == "pause" else "active"
             elif act == "alerts":
                 new = self.clean({k: b.get(k) for k in ("min_discount", "min_saving", "target_price", "target_only")})
+                if b.get("group") is not None: a.set_group(w, str(b["group"]))
                 set_alerts(w, **{k: new.get(k) for k in ("min_discount", "min_saving", "target_price", "target_only")})
             else: raise Problem("Unknown action.")
-            a.save()
-        finally: a.db.c.close()
-        self.push(f"{act} {w['id']}")
-        return dict(message={"remove": "Removed", "pause": "Paused", "resume": "Resumed", "alerts": "Alert settings saved for"}[act] + f" {w['destination']}.")
 
     def scan(self, b):
         if self.connected:
@@ -156,9 +168,12 @@ class Backend:
             return dict(message="Scan started on GitHub. Prices usually appear here within a few minutes.")
         if not self.demo and not os.environ.get("SERPAPI_KEY"): raise Problem("Set SERPAPI_KEY before starting this page, or connect the folder to GitHub.")
         a = self.app(demo_source() if self.demo else SerpApi(os.environ["SERPAPI_KEY"]))
-        try: al, pr = a.scan(b["id"])
+        al, pr = [], []
+        try:
+            for i in b.get("ids") or [b["id"]]:
+                x, y = a.scan(i); al += x; pr += y
         finally: a.db.c.close()
-        if pr: raise Problem(pr[0][1])
+        if pr: raise Problem("; ".join(f"{i}: {why}" for i, why in pr) if len(pr) > 1 else pr[0][1])
         return dict(message=f"Scan finished: {len(al)} new alert{'' if len(al) == 1 else 's'}.")
 
     def refresh(self, b): self.pull(True); return dict(message="Up to date.")
@@ -167,7 +182,7 @@ class Backend:
 # --------------------------------------------------------------------- demo
 def demo_source():
     t = date.today(); on = lambda n, wd: t + timedelta(n + (wd - (t + timedelta(n)).weekday()) % 7)
-    f = Fake([on(108, 3).isoformat(), on(205, 4).isoformat()]); f.scale = {"/m/kyoto": .9, "/m/copenhagen": .16, "/m/lima": 1.05}
+    f = Fake([on(108, 3).isoformat(), on(205, 4).isoformat()]); f.scale = {"/m/kyoto": .9, "/m/copenhagen": .16, "/m/lisbon": .21, "/m/porto": .18, "/m/lima": 1.05}
     return f
 
 
@@ -177,7 +192,7 @@ def seed(root):
     a = App(src, root, t - timedelta(42))
     a.add("Cape Town", "long-weekend", "business-flights", long_haul=True)
     a.add("Kyoto", "two-weeks", "standard-trip", long_haul=True, travellers=2, target_price=1700)
-    a.add("Copenhagen", "weekend", "economy-flights", airlines="SAS")
+    a.add_many(["Copenhagen", "Lisbon", "Porto"], "weekend", "economy-flights", group="City weekend")
     a.db.c.close()
     for k in range(6, -1, -1):
         src.deals, src.level = (deals if k == 0 else set()), 1 + .02 * (k % 3)
