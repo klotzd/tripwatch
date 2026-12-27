@@ -12,7 +12,7 @@ prices materially below normal. Standard library only; Python 3.11+.
   python tripwatch.py ui --demo   # the same page on synthetic prices: no key, no network
   python tripwatch.py demo        # sample alert as text, synthetic prices
 """
-import argparse, http.client, json, math, os, re, secrets, sqlite3, statistics, subprocess, sys, tempfile, tomllib
+import argparse, collections, http.client, json, math, os, re, secrets, sqlite3, statistics, subprocess, sys, tempfile, tomllib
 import urllib.error, urllib.parse, urllib.request
 from datetime import date, timedelta
 from math import ceil
@@ -132,6 +132,7 @@ class Store:
         create table if not exists alerts(day text, watch text, d1 text, d2 text, item text,
             total real, normal real, kind text, detail text);
         create table if not exists pending(id integer primary key, grp text, head text, body text);
+        create table if not exists wider(watch text primary key, day text, data text);
         create table if not exists rejected(day text, watch text, d1 text, d2 text, reason text);
         create table if not exists scans(day text, watch text, note text);""")
 
@@ -247,8 +248,22 @@ class App:
 
     def mixed(self, members): return len({self.scope(w) for w in members}) > 1
 
+    def wide(self, w):
+        """The same search without your airline and direct-only choices, or None if that changes nothing or you turned it off."""
+        if w.get("exact_only") or not self.rules(w)["cabin"]: return None
+        v = {k: x for k, x in w.items() if k not in ("airlines", "direct")}
+        return v if w.get("airlines") or self.rules(v)["max_stops"] > self.rules(w)["max_stops"] else None
+
+    def wide_label(self, w):
+        v = self.wide(w); n = self.rules(v)["max_stops"]
+        return ("any airline" if w.get("airlines") else airline_label(w) or "any airline") + (f", up to {n} stop{'s' if n > 1 else ''}" if n else ", direct")
+
     def cost(self, w):
-        """Calls for one scan, excluding confirmation searches."""
+        """Calls for one scan, excluding confirmation searches. Includes looking wider, if you limited the airline or stops."""
+        v = self.wide(w); r, (a, b) = self.rules(w), self.span(w)
+        return self.exact_cost(w) + (len(r["days"]) * max(0, ceil(((b - a).days + 1) / 200)) + 1 if v else 0)
+
+    def exact_cost(self, w):
         r, (a, b) = self.rules(w), self.span(w)
         chunks = max(0, ceil(((b - a).days + 1) / 200))
         n = len(r["days"]) * chunks if r["cabin"] else 0
@@ -543,7 +558,7 @@ class App:
         todo = [w for w in self.watches if w["status"] == "active" and (not only or w["id"] == only)]
         if only and not todo: raise SystemExit(f"No active watch with id '{only}'")
         todo.sort(key=lambda w: last.get(w["id"], ""))    # longest-waiting first if budget runs short
-        alerts, problems = [], []
+        alerts, problems, scanned = [], [], []
         for w in todo:
             if not (force or only) and w["id"] in last and (self.today - D(last[w["id"]])).days < self.every(w): continue
             if not self.feasible(w): continue             # its dates have passed
@@ -557,10 +572,102 @@ class App:
                 note = str(e); problems.append((w["id"], note))
             except Exception as e:                        # one bad reply must not stop the other watches, but it is still reported
                 self.db.c.rollback(); note = f"unexpected problem, {type(e).__name__}: {e}"; problems.append((w["id"], note))
-            self.db.c.execute("insert into scans values(?,?,?)", (self.today.isoformat(), w["id"], note)); self.db.c.commit()
+            self.db.c.execute("insert into scans values(?,?,?)", (self.today.isoformat(), w["id"], note)); self.db.c.commit(); scanned.append(w)
+        for w in scanned: self.look_wider(w, fresh)       # last, so it never takes lookups that an exact request needs
         self.queue(); self.status(problems)
         if not only: self.summary(problems)
         return alerts, problems
+
+    def look_wider(self, w, fresh=False):
+        """Price the search without your airline and direct-only choices, and name the flights if that is cheaper or your exact
+        request has no prices. It never alerts, and a failure here does not count as a failed scan."""
+        v = self.wide(w); t = self.today.isoformat()
+        if not v or not v.get("dest_id") or not v.get("origin_id"): return
+        data = dict(note="", out="", back="", options=[])
+        try:
+            self.fetch(v, fresh); mine, found = self.assess(w), sorted(self.assess(v), key=lambda x: x["total"])
+            best = min((x["total"] for x in mine), default=None)
+            better = [x for x in found if best is None or x["total"] < best * .98]
+            for x in [better[0], *[y for y in better if abs((D(y["out"]) - D(better[0]["out"])).days) > 7][:1]] if better else []:
+                data["options"] = self.flights(v, x)
+                if data["options"]: data.update(out=x["out"], back=x["back"], note=""); break
+                data["note"] = "The cheapest of these were not available within your limit on journey time, or are no longer offered."
+        except (DataError, BudgetReached) as e: data["note"] = f"Other options could not be checked: {e}"
+        except Exception as e: self.db.c.rollback(); data["note"] = f"Other options could not be checked: {type(e).__name__}"
+        self.db.c.execute("insert or replace into wider values(?,?,?)", (w["id"], t, json.dumps(data))); self.db.c.commit()
+
+    def flights(self, v, x):
+        """Live look at one set of dates: the cheapest fare for each airline and number of stops, up to four."""
+        r = self.rules(v)
+        o = self.call(engine="google_flights", departure_id=v["origin_id"], arrival_id=v["dest_id"], type=1, outbound_date=x["out"], return_date=x["back"],
+            travel_class=CABIN[r["cabin"]], stops=r["max_stops"] + 1, adults=1, currency=self.s["currency"], gl=self.s["country"], hl="en", no_cache="true")
+        best = {}
+        for i in dicts(o.get("best_flights")) + dicts(o.get("other_flights")):
+            legs, p, m = dicts(i.get("flights")), num(i.get("price")), num(i.get("total_duration"))
+            if not p or not m or not legs or m > r["max_outbound_hours"] * 60 or len(legs) > r["max_stops"] + 1: continue
+            k = " and ".join(dict.fromkeys(str(l.get("airline") or "airline not given") for l in legs)), len(legs) - 1
+            if k not in best or p < best[k][0]: best[k] = p, int(m)
+        return [dict(price=round(p), airline=k[0], stops=k[1], minutes=m) for k, (p, m) in sorted(best.items(), key=lambda b: b[1][0])][:4]
+
+    def other(self, w, mine):
+        """What looking wider found, set against mine (the prices for the exact request). None if there is nothing to show."""
+        v = self.wide(w); got = v and self.db.c.execute("select day,data from wider where watch=?", (w["id"],)).fetchone()
+        if not got: return None
+        now, d = self.today.isoformat(), json.loads(got[1]); xs = [x for x in self.latest(v, got[0]) if x["out"] >= now]
+        low = min(xs, key=lambda x: x["total"], default=None); best = min((x["total"] for x in mine), default=None); months = {}
+        for i, L in enumerate((mine, xs)):
+            for x in L: m = months.setdefault(x["out"][:7], [None, None]); m[i] = min(m[i] or 1e9, x["total"])
+        if d["out"] < now: d.update(out="", back="", options=[])
+        return dict(d, label=self.wide_label(w), day=got[0], hotel=bool(self.rules(w)["hotel_class"]), low=low and dict(total=low["total"], out=low["out"], back=low["back"]),
+                    saving=best - low["total"] if low and best else None, months=[[m, *months[m]] for m in sorted(months)], dates=sorted({x["out"] for x in xs}))
+
+    def gaps(self, w, day, xs, other=None):
+        """Stretches of two weeks or more, within your dates, for which no price came back."""
+        if not day or not xs: return []
+        real, self.today = self.today, D(day); a, b = self.window(w); self.today = real; r, have, runs = self.rules(w), {x["out"] for x in xs}, []
+        want = [d for d in (a + timedelta(i) for i in range((b - a).days + 1)) if d >= real and DAYS[d.weekday()] in r["depart"] and any(DAYS[(d + timedelta(n)).weekday()] in r["return"] for n in r["days"])]
+        new = True
+        for d in want:
+            if d.isoformat() in have: new = True; continue
+            if new: runs.append([d, d])
+            runs[-1][1], new = d, False
+        out = []
+        for lo, hi in runs:
+            if (hi - lo).days < 13: continue
+            why = "They may not be on sale yet." if hi == want[-1] and (hi - D(day)).days > 270 else "What you asked for may not run then, or may be sold out."
+            wider = other and any(lo.isoformat() <= x <= hi.isoformat() for x in other["dates"])
+            out.append(f"No prices for departures from {lo.day} {lo:%b %Y} to {hi.day} {hi:%b %Y}. {why}" + (f" There are prices with {other['label']}." if wider else ""))
+        return out
+
+    def steps(self, w, xs):
+        """Some fares move in fixed steps: most dates cost exactly the lowest one, so "normal" is that fare and a discount rule
+        needs a deep sale. Returns that fare, what would alert, and a target to consider."""
+        r = self.rules(w)
+        if not r["cabin"] or r["hotel_class"] or len(xs) < 20: return None
+        top, n = collections.Counter(round(x["total"]) for x in xs).most_common(1)[0]
+        if n < .4 * len(xs) or sum(x["total"] < top * .97 for x in xs) > .05 * len(xs): return None
+        need = min(top * (1 - r["min_discount"]), top - r["min_saving"]); unit = 50 if top >= 500 else 5; idea = int(top * .85 // unit * unit)
+        return dict(price=top, n=n, of=len(xs), need=max(0, round(need)), idea=idea if idea > need and not w.get("target_price") else None)
+
+    def early(self, w, xs):
+        """Until there is history, a sale that cuts every date looks normal."""
+        if not any(x["kind"] == "provisional" for x in xs): return ""
+        days = [D(d) for d, in self.db.c.execute("select distinct day from scans where watch=? and note='ok' order by day", (w["id"],))]
+        if not days: return ""
+        when = max(days[0] + timedelta(28), days[-1] + timedelta(max(1, 6 - len(days)) * self.every(w)))
+        return f"Until about {when.day} {when:%b %Y}, prices are only compared with each other, so a sale that cuts every date at once will not count as a discount. " + ("Your target price covers this." if w.get("target_price") else "A target price would cover this.")
+
+    def notes(self, w, day, xs, other=None):
+        """The same points in words, for the weekly email and STATUS.md."""
+        L, s = self.gaps(w, day, xs, other), self.steps(w, xs)
+        if s: L.append(f"Lowest usual fare: {money(s['price'], self.s)}, on {s['n']} of {s['of']} possible trips." + ("" if w.get("target_only") else f" A discount alert needs {money(s['need'], self.s)} or less.") + (f" Consider a target price, such as {money(s['idea'], self.s)}." if s["idea"] else ""))
+        if self.early(w, xs): L.append(self.early(w, xs))
+        if other and other["low"]:
+            x, save = other["low"], other["saving"]; many = [f"{o['airline']}, {'direct' if not o['stops'] else str(o['stops']) + ' stop' + 's' * (o['stops'] > 1)}, {money(o['price'], self.s)}" for o in other["options"]]
+            L.append(f"With {other['label']}: from {money(x['total'], self.s)}, {D(x['out']):%a %d %b} to {D(x['back']):%a %d %b %Y}" + ("" if save is None else f", {money(save, self.s)} less than your exact request" if save >= 1 else ", no cheaper than your exact request") + "."
+                     + (f" Flights found for {D(other['out']):%a %d %b} to {D(other['back']):%a %d %b}: {'; '.join(many)}." if many else ""))
+        if other and other["note"]: L.append(other["note"])
+        return L
 
     def describe(self, w, x, det):
         L = [f"## {self.headline(w, x)}",
@@ -623,7 +730,8 @@ class App:
             L += [f"{'###' if group else '##'} {w['destination']}: {w['trip'].replace('-', ' ')}, {w['category'].replace('-', ' ')}{', ' + airline_label(w) if w.get('airlines') else ''}", "", self.covers(w), ""]
             ls, xs, _ = seen[w["id"]]
             if w["id"] in wrong: L += [f"**Last scan failed:** {wrong[w['id']]}", ""]
-            if not xs: L += ["No prices yet.", ""]; continue
+            info = [f"- {t}" for t in self.notes(w, ls, xs, self.other(w, xs))]
+            if not xs: L += ["No prices yet.", "", *info, ""]; continue
             low, move = self.movement(w)
             if low is None: low = min(x["total"] for x in xs)
             if not group: heads.append(f"{w['destination']} from {money(low, self.s)}")
@@ -631,7 +739,7 @@ class App:
             t = w.get("target_price")
             if t: L.append(f"- Your target is {money(t, self.s)}: " + ("reached" if low <= t else f"{money(low - t, self.s)} to go"))
             n, = self.db.c.execute("select count(*) from alerts where watch=? and day>?", (w["id"], (self.today - timedelta(7)).isoformat())).fetchone()
-            L += [f"- Alerts in the past week: {n}", f"- Last scanned: {D(ls):%a %d %b}", "", "| Best value dates | Price | Against normal |", "|---|---|---|"]
+            L += [f"- Alerts in the past week: {n}", f"- Last scanned: {D(ls):%a %d %b}", *info, "", "| Best value dates | Price | Against normal |", "|---|---|---|"]
             top = []
             for x in xs:
                 if len(top) < 3 and all(abs((D(x["out"]) - D(y["out"])).days) > 7 for y in top): top.append(x)
@@ -658,10 +766,14 @@ class App:
             ls = self.db.c.execute("select max(day) from scans where watch=? and note='ok'", (w["id"],)).fetchone()[0]
             xs = self.latest(w, ls)
             if xs:
-                x = xs[0]; gap = f"{-x['disc']:+.0%}" if x["normal"] else "–"; L.append(f"| {w['id']} | {w['status']} | {money(x['total'], self.s)} | {x['out']} to {x['back']} | {money(x['normal'], self.s) if x['normal'] else '–'} | {gap} | {x['kind']} | {ls} |")
+                x = xs[0]; gap = (f"{-x['disc']:+.0%}" if round(x["disc"], 2) else "same") if x["normal"] else "–"; L.append(f"| {w['id']} | {w['status']} | {money(x['total'], self.s)} | {x['out']} to {x['back']} | {money(x['normal'], self.s) if x['normal'] else '–'} | {gap} | {x['kind']} | {ls} |")
             else: L.append(f"| {w['id']} | {w['status']} | – | – | – | – | – | {ls or 'never'} |")
         L += ["", "## How names were resolved", ""] + [f"- {w['id']}: {w.get('origin_resolved', '–')} → {w.get('dest_resolved', w['destination'])}"
               + ("; hotels: " + ", ".join(h["name"] for h in w["hotels"]) if w.get("hotels") else "") for w in self.watches]
+        for w in self.watches:
+            ls = self.db.c.execute("select max(day) from scans where watch=? and note='ok'", (w["id"],)).fetchone()[0]; xs = [x for x in self.latest(w, ls) if x["out"] >= self.today.isoformat()]
+            info = self.notes(w, ls, xs, self.other(w, xs))
+            if info: L += ["", f"## Worth knowing: {w['id']}", ""] + [f"- {t}" for t in info]
         rej = self.db.c.execute("select day,watch,d1,d2,reason from rejected order by rowid desc limit 10").fetchall()
         if rej: L += ["", "## Recent candidates that failed confirmation", ""] + [f"- {a}: {b}, {c} to {d}: {e}" for a, b, c, d, e in rej]
         if problems: L += ["", "## Problems in the last run", ""] + [f"- {a}: {b}" for a, b in problems]
@@ -680,6 +792,7 @@ class App:
 
 def against(x):
     if x["disc"] is None: return "no normal price yet"
+    if not round(x["disc"], 2): return "the same as normal"
     return f"{abs(x['disc']):.0%} {'below' if x['disc'] >= 0 else 'above'} normal"
 
 
@@ -746,7 +859,7 @@ def main():
     p = S.add_parser("add"); p.add_argument("destination", nargs="+", help="one or more; several need --group"); p.add_argument("--group", default=""); p.add_argument("--trip", required=True); p.add_argument("--category", required=True)
     p.add_argument("--origin", help="city name or airport code; default London"); p.add_argument("--long-haul", action="store_true")
     p.add_argument("--airline", default="", help="airlines or one alliance, e.g. \"BA, Iberia\" or oneworld")
-    p.add_argument("--direct", action="store_true"); p.add_argument("--travellers", type=int, default=1, choices=range(1, 10))
+    p.add_argument("--direct", action="store_true"); p.add_argument("--exact-only", action="store_true", help="do not also price other airlines or stops"); p.add_argument("--travellers", type=int, default=1, choices=range(1, 10))
     p.add_argument("--hotels", default="", help="names separated by ;"); p.add_argument("--from", dest="from_"); p.add_argument("--to")
     p.add_argument("--every", type=int, choices=(1, 3, 7, 14), help="days between scans; default 7")
     p.add_argument("--target", type=float, help="also alert at or below this price per person"); p.add_argument("--target-only", action="store_true", help="ignore the discount test")
@@ -767,10 +880,12 @@ def main():
         import webui; return webui.serve(n.port, n.demo, not n.no_browser)
     app = App(SerpApi(os.environ.get("SERPAPI_KEY")) if n.cmd == "scan" else None)
     if n.cmd == "add":
-        new = app.add_many([d for a in n.destination for d in a.split(";")], n.trip, n.category, group=n.group, origin=n.origin, airlines=n.airline, long_haul=n.long_haul, direct=n.direct, travellers=n.travellers, every_days=n.every, target_price=n.target, target_only=n.target_only,
+        new = app.add_many([d for a in n.destination for d in a.split(";")], n.trip, n.category, group=n.group, origin=n.origin, airlines=n.airline, long_haul=n.long_haul, direct=n.direct, exact_only=n.exact_only, travellers=n.travellers, every_days=n.every, target_price=n.target, target_only=n.target_only,
                     min_discount=n.below / 100 if n.below is not None else None, min_saving=n.saving,
                     hotel_names=[h.strip() for h in n.hotels.split(";") if h.strip()], **{"from": n.from_, "to": n.to})
-        print(*(f"Logged {w['id']}" for w in new), sep="\n"); print(f"{sum(map(app.cost, new))} calls per scan. All active watches: c. {app.monthly():.0f} of {app.s['monthly_call_cap']} calls a month.")
+        print(*(f"Logged {w['id']}" for w in new), sep="\n")
+        if app.wide(new[0]): print(f"Also pricing {app.wide_label(new[0])}, for comparison. This roughly doubles the flight lookups; --exact-only turns it off.")
+        print(f"{sum(map(app.cost, new))} calls per scan. All active watches: c. {app.monthly():.0f} of {app.s['monthly_call_cap']} calls a month.")
         if app.hint(new[0]): print(f"NOTE: {app.hint(new[0])} For places further away, add it again as long haul and remove this one.")
         if app.monthly() > app.s["monthly_call_cap"]: print("WARNING: over the cap. Some scans will be delayed. Raise every_days, narrow dates or upgrade the plan.")
     elif n.cmd == "send": sys.exit(1 if app.send() else 0)

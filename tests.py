@@ -8,6 +8,23 @@ from webui import Backend, Problem
 import contextlib, io, json, os, shutil, sys, subprocess, threading, unittest.mock, urllib.request
 T0 = date(2027, 1, 4)
 
+class Stepped(Fake):
+    """One fixed fare on most dates for the exact request, nothing before May, and cheaper flights with other airlines or a stop."""
+    def __init__(self, fare=3000, wide=2000, **k): super().__init__(**k); self.f, self.w, self.log = fare, wide, []
+    def get(self, **p):
+        out = super().get(**p); exact = "include_airlines" in p or p.get("stops") == 1
+        if p["engine"].startswith("google_flights") and "autocomplete" not in p["engine"]: self.log.append((p["engine"], exact))
+        if p["engine"] == "google_flights_calendar":
+            for q in out["prices"]:
+                early = q["outbound_date"] < "2027-05-01"; dear = "2027-10-01" <= q["outbound_date"]
+                q["price"] = (None if early or not self.f else self.f * 2 if dear else self.f) if exact else self.w
+        if p["engine"] == "google_flights" and not exact:
+            leg = lambda *a: [{"airline": x} for x in a]
+            return {"best_flights": [dict(price=self.w, total_duration=1100, flights=leg("Demo Air", "Other Air")), dict(price=self.w + 90, total_duration=1100, flights=leg("Demo Air", "Other Air")),
+                                     dict(price=self.w - 500, total_duration=2400, flights=leg("Slow Air", "Slow Air")), dict(price=self.w + 300, total_duration=800, flights=leg("Direct Air")), dict(price=None, total_duration=800, flights=leg("X"))]}
+        return out
+
+
 class T(unittest.TestCase):
     def setUp(self): self.t = tempfile.TemporaryDirectory()
     def tearDown(self): self.a.db.c.close(); self.t.cleanup()
@@ -359,6 +376,47 @@ class T(unittest.TestCase):
             o = json.loads(re.search(r"^const O=(.*?);   //", html, re.M)[1]); self.assertEqual(o, json.loads(json.dumps(be.options()))); b.shutdown()
         finally: a.server_close(); b.server_close()
         self.assertEqual((HERE / "ui.html").read_text("utf-8").count("/*OPTIONS*/null"), 1)
+    def lim(self, src, day=T0, **k):
+        a = self.app(src, day); a.add("Lima", "long-weekend", "business-flights", long_haul=True, **{"direct": True, "airlines": "oneworld", **k}); return a, a.watches[-1]
+    def test_other_options_are_priced_after_exact_requests_and_never_alert(self):
+        a, w = self.lim(Stepped(), target_price=2500); a.add("Oslo", "long-weekend", "business-flights", long_haul=True, airlines="BA"); al, pr = a.scan(); self.assertEqual((al, pr), ([], []))
+        cal = [e for n, e in a.src.log if "calendar" in n]; self.assertEqual(cal, sorted(cal, reverse=True)); self.assertEqual(len(cal), 16); self.assertEqual(a.src.log.count(("google_flights", False)), 2)
+        self.assertEqual(sum(n != "google_flights_autocomplete" for n, in a.db.c.execute("select engine from calls")), sum(map(a.cost, a.watches)))
+        o = a.other(w, a.assess(w)); self.assertEqual((o["label"], o["saving"], o["low"]["total"], o["note"]), ("any airline, up to 1 stop", 1000, 2000, ""))
+        self.assertEqual([(x["price"], x["airline"], x["stops"]) for x in o["options"]], [(2000, "Demo Air and Other Air", 1), (2300, "Direct Air", 0)])
+        self.assertEqual(o["months"][0], ["2027-01", None, 2000]); mail = a.db.mail(T0, "summary")[0][2]; self.assertIn("£1,000 less than your exact request", mail); self.assertIn("Direct Air, direct, £2,300", mail)
+        n = a.src.n; a = self.app(a.src); a.scan(); self.assertEqual(a.src.n, n)                                                  # nothing is due, so nothing is looked up again
+    def test_other_options_fill_in_when_the_exact_request_finds_nothing(self):
+        a, w = self.lim(Stepped(fare=0)); al, pr = a.scan(); self.assertIn("no prices were returned", pr[0][1]); o = a.other(w, []); self.assertEqual((o["saving"], len(o["options"])), (None, 2))
+        s = Backend(root=self.t.name).state()["watches"][0]; self.assertEqual((s["prices"], s["other"]["low"]["total"]), ([], 2000))
+    def test_other_options_are_skipped_when_pointless_unwanted_or_unaffordable(self):
+        for k in (dict(direct=False, airlines=""), dict(exact_only=True)): a, w = self.lim(Stepped(), **k); self.assertIsNone(a.wide(w)); self.assertEqual(a.cost(w), a.exact_cost(w)); a.watches.clear(); a.save()
+        w = a.add("Rome", "weekend", "economy-flights", direct=True); self.assertIsNone(a.wide(w)); a.watches.clear()                   # weekends are direct only anyway
+        self.assertIsNone(a.wide(a.add("Rome", "weekend", "hotel-5-star", direct=True))); a.watches.clear()
+        a, w = self.lim(Stepped(wide=3000)); a.scan(); o = a.other(w, a.assess(w)); self.assertEqual((o["saving"], o["options"]), (0, [])); self.assertNotIn(("google_flights", False), a.src.log); a.watches.clear(); a.save()
+        a, w = self.lim(Stepped(), T0 + timedelta(1)); a.s["monthly_call_cap"] = a.db.used(a.today) + 5; al, pr = a.scan(w["id"]); self.assertEqual(pr, []); self.assertIn("monthly cap", a.other(w, a.assess(w))["note"])
+    def test_a_failure_while_looking_wider_is_not_a_failed_scan(self):
+        for i, bad in enumerate((DataError("down"), KeyError("x"))):
+            f = Stepped(); g = f.get
+            def get(**p):
+                if p["engine"] == "google_flights_calendar" and "include_airlines" not in p: raise bad
+                return g(**p)
+            f.get = get; a, w = self.lim(f, T0 + timedelta(i)); self.assertEqual(a.scan(w["id"])[1], []); self.assertIn("could not be checked", a.other(w, a.assess(w))["note"]); a.watches.clear(); a.save()
+    def test_dates_without_prices_are_pointed_out(self):
+        a, w = self.lim(Stepped()); a.scan(); xs = a.assess(w); g = a.gaps(w, T0.isoformat(), xs, a.other(w, xs)); self.assertEqual(len(g), 1)
+        self.assertIn("from 14 Jan 2027 to 30 Apr 2027. What you asked for may not run then", g[0]); self.assertIn("There are prices with any airline", g[0])
+        late = [x for x in xs if x["out"] < "2027-10-20"]; self.assertIn("may not be on sale yet", a.gaps(w, T0.isoformat(), late)[1]); self.assertEqual(a.gaps(w, T0.isoformat(), [x for x in late if not "2027-07-01" < x["out"] < "2027-07-10"][:0]), [])
+        b = self.app(Fake()); b.watches.clear(); v = b.add("Cape Town", "long-weekend", "business-flights", long_haul=True); b.scan(v["id"]); self.assertEqual(b.gaps(v, T0.isoformat(), b.assess(v)), [])
+    def test_fixed_step_fares_suggest_a_target(self):
+        a, w = self.lim(Stepped()); a.scan(); s = a.steps(w, a.assess(w)); self.assertEqual((s["price"], s["need"], s["idea"]), (3000, 2250, 2550)); self.assertGreater(s["n"], s["of"] * .4)
+        self.assertEqual(sum(x["cheap"] for x in a.assess(w)), 0); be = Backend(root=self.t.name); be.change(dict(id=w["id"], action="target", target_price=2550)); w = self.app(Stepped(wide=1000)).watches[0]
+        self.assertEqual((w["target_price"], w["direct"], self.a.steps(w, self.a.assess(w))["idea"]), (2550, True, None))
+        b = self.app(Fake()); b.watches.clear(); v = b.add("Cape Town", "long-weekend", "business-flights", long_haul=True); b.scan(v["id"]); self.assertIsNone(b.steps(v, b.assess(v)))      # ordinary, varied fares
+    def test_early_warning_ends_with_history(self):
+        a, w = self.lim(Stepped(), exact_only=True); a.scan(); self.assertIn("Until about 8 Feb 2027", a.early(w, a.assess(w))); self.assertIn("would cover this", a.early(w, a.assess(w)))
+        self.assertIn("covers this", a.early(dict(w, target_price=9), a.assess(w)))
+        for i in range(1, 6): a = self.app(Stepped(), T0 + timedelta(7 * i)); a.scan()
+        self.assertEqual(a.early(a.watches[0], [x for x in a.assess(a.watches[0]) if x["kind"] != "provisional"]), ""); self.assertTrue(any(x["kind"] == "established" for x in a.assess(a.watches[0])))
     def test_form_matches_presets(self):
         a = self.app(Fake()); y = (HERE / ".github/workflows/watch.yml").read_text()
         for k, d in (("trip", a.trips), ("category", a.cats)):

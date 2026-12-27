@@ -12,7 +12,7 @@ from tripwatch import App, SerpApi, Fake, DataError, DAYS, HERE, D, set_alerts, 
 
 LOCK = threading.RLock()
 FIELDS = ("destination", "trip", "category", "origin", "airlines", "group", "long_haul", "direct", "travellers", "hotel_names",
-          "from", "to", "every_days", "min_discount", "min_saving", "target_price", "target_only")
+          "from", "to", "every_days", "min_discount", "min_saving", "target_price", "target_only", "exact_only")
 
 
 class Problem(Exception): pass
@@ -117,28 +117,30 @@ class Backend:
 
     def describe(self, a, w):
         r = a.rules(w)
-        return dict(airline=airline_label(w), covers=a.covers(w), unchecked=a.unchecked(w), hint=a.hint(w), rules={k: r[k] for k in ("days", "depart", "return", "max_stops", "max_outbound_hours", "cabin", "hotel_class", "min_discount", "min_saving")},
+        return dict(airline=airline_label(w), covers=a.covers(w), unchecked=a.unchecked(w), hint=a.hint(w), wide=a.wide_label(w) if a.wide(w) else "", can_widen=bool(a.wide({**w, "exact_only": None})), rules={k: r[k] for k in ("days", "depart", "return", "max_stops", "max_outbound_hours", "cabin", "hotel_class", "min_discount", "min_saving")},
                     cost=a.cost(w), monthly=round(a.cost(w) * 30.4 / a.every(w)), every_days=a.every(w))
 
     def watch(self, a, w, stamp):
         ls, = a.db.c.execute("select max(day) from scans where watch=? and note='ok'", (w["id"],)).fetchone()
         last = a.db.c.execute("select day,note from scans where watch=? order by rowid desc limit 1", (w["id"],)).fetchone()
-        key = (w["id"], stamp, a.today, *(w.get(k) for k in ("min_discount", "min_saving", "target_price", "target_only")))
+        key = (w["id"], stamp, a.today, *(w.get(k) for k in ("min_discount", "min_saving", "target_price", "target_only", "exact_only")))
         if key not in self.cache:
             self.cache = {k: v for k, v in self.cache.items() if k[1] == stamp}
             best = {}                                                    # best-value option for each departure date
-            for x in a.latest(w, ls): best.setdefault(x["out"], x)
-            self.cache[key] = [dict(out=x["out"], back=x["back"], total=round(x["total"]), normal=x["normal"] and round(x["normal"]), disc=x["disc"] if x["disc"] is None else round(x["disc"], 4), hit=x["hit"],
-                                    kind=x["kind"], item=x["item"]) for x in sorted(best.values(), key=lambda x: x["out"]) if x["out"] >= a.today.isoformat()]
+            xs = [x for x in a.latest(w, ls) if x["out"] >= a.today.isoformat()]; other = a.other(w, xs)
+            for x in xs: best.setdefault(x["out"], x)
+            info = dict(gaps=a.gaps(w, ls, xs, other), steps=a.steps(w, xs), early=a.early(w, xs), other=other and {k: v for k, v in other.items() if k != "dates"})
+            self.cache[key] = info, [dict(out=x["out"], back=x["back"], total=round(x["total"]), normal=x["normal"] and round(x["normal"]), disc=x["disc"] if x["disc"] is None else round(x["disc"], 4), hit=x["hit"],
+                                    kind=x["kind"], item=x["item"]) for x in sorted(best.values(), key=lambda x: x["out"])]
         n, = a.db.c.execute("select count(distinct day) from scans where watch=? and note='ok'", (w["id"],)).fetchone()
         due = max(a.today, D(ls) + timedelta(a.every(w))).isoformat() if ls else a.today.isoformat()
         error = last[1] if last and last[1] != "ok" else ""
         stale = "The last scan failed" if error else f"No scan since {D(ls):%d %b}" if ls and (a.today - D(ls)).days > a.every(w) + 1 else ""
         bad = a.db.c.execute("select reason,count(*) from rejected where watch=? and day=? group by reason order by 2 desc", (w["id"], ls)).fetchall() if ls else []
         checks = f"{sum(n for _, n in bad)} low prices failed the live check at the last scan. Main reason: {bad[0][0]}." if bad else ""
-        return {**{k: w.get(k) for k in ("id", "status", "destination", "group", "trip", "category", "long_haul", "direct", "travellers", "from", "to", "origin", "target_price", "target_only", "min_discount", "min_saving", "dest_resolved", "origin_resolved")},
+        return {**{k: w.get(k) for k in ("id", "status", "destination", "group", "trip", "category", "long_haul", "direct", "travellers", "from", "to", "origin", "target_price", "target_only", "exact_only", "min_discount", "min_saving", "dest_resolved", "origin_resolved")},
                 **self.describe(a, w), "defaults": {k: a.cats[w["category"]][k] for k in ("min_discount", "min_saving")}, "hotels": [h["name"] for h in w.get("hotels", [])], "ended": not a.feasible(w), "stale": stale, "checks": checks, "last_ok": ls, "scans": n, "due": due,
-                "error": error, "prices": self.cache[key]}
+                "error": error, "prices": self.cache[key][1], **self.cache[key][0]}
 
     # ---------------------------------------------------------------- write
     def clean(self, b):
@@ -186,12 +188,15 @@ class Backend:
             a.save()                                      # only reached if every change was valid
         finally: a.db.c.close()
         self.push(f"{act} {', '.join(w['id'] for w in ws)}")
-        return dict(message={"remove": "Removed", "pause": "Paused", "resume": "Resumed", "alerts": "Settings saved for"}[act] + f" {listed(w['destination'] for w in ws)}.")
+        return dict(message={"remove": "Removed", "pause": "Paused", "resume": "Resumed", "alerts": "Settings saved for", "target": "Target price saved for"}[act] + f" {listed(w['destination'] for w in ws)}.")
 
     def change_one(self, a, w, act, b):
             if act == "remove": a.watches.remove(w)
             elif act in ("pause", "resume"): w["status"] = "paused" if act == "pause" else "active"
+            elif act == "target": set_alerts(w, target_price=self.clean({"target_price": b.get("target_price")}).get("target_price"))
             elif act == "alerts":
+                if b.get("exact_only") is True: w["exact_only"] = True
+                elif b.get("exact_only") is False: w.pop("exact_only", None)
                 new = self.clean({k: b.get(k) for k in ("min_discount", "min_saving", "target_price", "target_only")})
                 if b.get("group") is not None: a.set_group(w, str(b["group"]))
                 set_alerts(w, **{k: new.get(k) for k in ("min_discount", "min_saving", "target_price", "target_only")})

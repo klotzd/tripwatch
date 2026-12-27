@@ -88,6 +88,11 @@ destination* on the group. To move an existing search, use its *Settings*.
 SkyTeam), or one or more airlines by name or two-character code (`BA, Iberia`). "Normal" is then worked out from those fares
 alone. An alert says so if a flight in the itinerary is sold by another airline.
 
+**Other options:** if you limit a search to direct flights or to an airline, each scan also prices the same trip with any airline
+and the stops that trip type allows. The search card and weekly email show how much cheaper that is, month by month, and name up to four
+real flights. It roughly doubles the flight lookups, is always done last, and never sends an alert. To turn it off, choose *Only my
+exact request* in the form or *Settings*, or use `--exact-only`.
+
 ## When scans run
 - GitHub wakes daily at 05:17 UTC (it can start late when GitHub is busy) and scans each watch that is due.
 - A watch is due 7 days after its last good scan, or at the frequency you set for it. A failed scan is retried the next day.
@@ -112,6 +117,11 @@ Comparable = same destination, category, trip length and departure weekday, depa
 
 The median is taken separately for earlier and later departures and the lower one is used. This stops early September
 looking cheap just because August is dear. The cost: genuine deals inside short peaks, such as Christmas, are under-reported.
+
+Some fares move in fixed steps, and most dates cost exactly the lowest one. "Normal" is then that fare, so only a deep sale counts as
+a discount. The search card points this out and suggests a target price, 15% lower. That is a starting point, not a forecast.
+
+The card also lists stretches of two weeks or more with no prices, and says until when prices are only provisional.
 
 A below-normal alert needs both the minimum discount and the minimum saving. A target price ignores both.
 Either way, the exact dates are re-priced live before you are emailed. A reply with a missing price, journey time or flight
