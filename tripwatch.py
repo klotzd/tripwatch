@@ -588,37 +588,54 @@ class App:
             self.fetch(v, fresh); mine, found = self.assess(w), sorted(self.assess(v), key=lambda x: x["total"])
             best = min((x["total"] for x in mine), default=None)
             better = [x for x in found if best is None or x["total"] < best * .98]
-            for x in [better[0], *[y for y in better if abs((D(y["out"]) - D(better[0]["out"])).days) > 7][:1]] if better else []:
-                data["options"] = self.flights(v, x)
-                if data["options"]: data.update(out=x["out"], back=x["back"], note=""); break
-                data["note"] = "The cheapest of these were not available within your limit on journey time, or are no longer offered."
+            # The calendar cannot filter by journey time, so its cheapest price may be for a flight that is too long. Each low
+            # price is looked up live, moving on to a clearly different one until the live fare agrees. Three lookups at most.
+            for _ in range(3):
+                if not better: break
+                x = better[0]; opts, long = self.flights(v, x); fare, = self.db.c.execute("select price from obs where scanned=? and series=? and d1=? and d2=?", (t, self.series(v)[0], x["out"], x["back"])).fetchone()
+                live = opts[0]["price"] + x["total"] - fare if opts else None
+                if live and (not data["options"] or live < data["live"]): data.update(out=x["out"], back=x["back"], options=opts, live=round(live))
+                if live and live <= x["total"] * 1.02: break
+                if not data.get("missed"): data["missed"] = dict(out=x["out"], back=x["back"], total=round(x["total"]), minutes=long["minutes"] if long and long["price"] <= fare * 1.02 else None)
+                better = [y for y in better if y["total"] > x["total"] * 1.02 and y["total"] < data.get("live", 1e9) * .98]
         except (DataError, BudgetReached) as e: data["note"] = f"Other options could not be checked: {e}"
         except Exception as e: self.db.c.rollback(); data["note"] = f"Other options could not be checked: {type(e).__name__}"
         self.db.c.execute("insert or replace into wider values(?,?,?)", (w["id"], t, json.dumps(data))); self.db.c.commit()
 
     def flights(self, v, x):
-        """Live look at one set of dates: the cheapest fare for each airline and number of stops, up to four."""
+        """Live look at one set of dates: the cheapest fare for each airline and number of stops, up to four, and the
+        cheapest one left out for taking too long."""
         r = self.rules(v)
         o = self.call(engine="google_flights", departure_id=v["origin_id"], arrival_id=v["dest_id"], type=1, outbound_date=x["out"], return_date=x["back"],
             travel_class=CABIN[r["cabin"]], stops=r["max_stops"] + 1, adults=1, currency=self.s["currency"], gl=self.s["country"], hl="en", no_cache="true")
-        best = {}
+        best, long = {}, None
         for i in dicts(o.get("best_flights")) + dicts(o.get("other_flights")):
             legs, p, m = dicts(i.get("flights")), num(i.get("price")), num(i.get("total_duration"))
-            if not p or not m or not legs or m > r["max_outbound_hours"] * 60 or len(legs) > r["max_stops"] + 1: continue
+            if not p or not m or not legs or len(legs) > r["max_stops"] + 1: continue
+            if m > r["max_outbound_hours"] * 60:
+                if not long or p < long["price"]: long = dict(price=p, minutes=int(m))
+                continue
             k = " and ".join(dict.fromkeys(str(l.get("airline") or "airline not given") for l in legs)), len(legs) - 1
             if k not in best or p < best[k][0]: best[k] = p, int(m)
-        return [dict(price=round(p), airline=k[0], stops=k[1], minutes=m) for k, (p, m) in sorted(best.items(), key=lambda b: b[1][0])][:4]
+        return [dict(price=round(p), airline=k[0], stops=k[1], minutes=m) for k, (p, m) in sorted(best.items(), key=lambda b: b[1][0])][:4], long
 
     def other(self, w, mine):
         """What looking wider found, set against mine (the prices for the exact request). None if there is nothing to show."""
         v = self.wide(w); got = v and self.db.c.execute("select day,data from wider where watch=?", (w["id"],)).fetchone()
         if not got: return None
         now, d = self.today.isoformat(), json.loads(got[1]); xs = [x for x in self.latest(v, got[0]) if x["out"] >= now]
-        low = min(xs, key=lambda x: x["total"], default=None); best = min((x["total"] for x in mine), default=None); months = {}
+        if d["out"] < now: d.update(out="", back="", options=[], missed=None)
+        cal = min(xs, key=lambda x: x["total"], default=None); low = cal and dict(total=cal["total"], out=cal["out"], back=cal["back"], live=False)
+        if d["options"]:                                  # a fare that was found beats a calendar price that was not
+            shown = next((x["total"] for x in xs if (x["out"], x["back"]) == (d["out"], d["back"])), None); live = d.get("live") or d["options"][0]["price"]
+            if "live" not in d and shown and live > shown * 1.02: d["missed"] = dict(out=d["out"], back=d["back"], total=shown, minutes=None)      # saved by an earlier version
+            low = dict(total=live, out=d["out"], back=d["back"], live=True)
+        m = d.get("missed"); why = ""
+        if m: why = f"The price calendar shows {money(m['total'], self.s)} for {D(m['out']).day} {D(m['out']):%b} to {D(m['back']).day} {D(m['back']):%b %Y}, but " + (f"that flight takes {m['minutes'] // 60}h{m['minutes'] % 60:02d} out, over your limit of {self.rules(w)['max_outbound_hours']} hours." if m["minutes"] else "no flight within your limits was found at that price.")
+        best = min((x["total"] for x in mine), default=None); months = {}
         for i, L in enumerate((mine, xs)):
             for x in L: m = months.setdefault(x["out"][:7], [None, None]); m[i] = min(m[i] or 1e9, x["total"])
-        if d["out"] < now: d.update(out="", back="", options=[])
-        return dict(d, label=self.wide_label(w), day=got[0], hotel=bool(self.rules(w)["hotel_class"]), low=low and dict(total=low["total"], out=low["out"], back=low["back"]),
+        return dict(d, why=why, label=self.wide_label(w), day=got[0], hotel=bool(self.rules(w)["hotel_class"]), low=low,
                     saving=best - low["total"] if low and best else None, months=[[m, *months[m]] for m in sorted(months)], dates=sorted({x["out"] for x in xs}))
 
     def gaps(self, w, day, xs, other=None):
@@ -663,9 +680,10 @@ class App:
         if s: L.append(f"Lowest usual fare: {money(s['price'], self.s)}, on {s['n']} of {s['of']} possible trips." + ("" if w.get("target_only") else f" A discount alert needs {money(s['need'], self.s)} or less.") + (f" Consider a target price, such as {money(s['idea'], self.s)}." if s["idea"] else ""))
         if self.early(w, xs): L.append(self.early(w, xs))
         if other and other["low"]:
-            x, save = other["low"], other["saving"]; many = [f"{o['airline']}, {'direct' if not o['stops'] else str(o['stops']) + ' stop' + 's' * (o['stops'] > 1)}, {money(o['price'], self.s)}" for o in other["options"]]
-            L.append(f"With {other['label']}: from {money(x['total'], self.s)}, {D(x['out']):%a %d %b} to {D(x['back']):%a %d %b %Y}" + ("" if save is None else f", {money(save, self.s)} less than your exact request" if save >= 1 else ", no cheaper than your exact request") + "."
-                     + (f" Flights found for {D(other['out']):%a %d %b} to {D(other['back']):%a %d %b}: {'; '.join(many)}." if many else ""))
+            x, save = other["low"], other["saving"] if other["low"]["live"] else None; many = [f"{o['airline']}, {'direct' if not o['stops'] else str(o['stops']) + ' stop' + 's' * (o['stops'] > 1)}, {money(o['price'], self.s)}" for o in other["options"]]
+            L.append(f"With {other['label']}: {'from' if x['live'] else 'calendar price, not confirmed,'} {money(x['total'], self.s)}, {D(x['out']):%a %d %b} to {D(x['back']):%a %d %b %Y}" + ("" if save is None else f", {money(save, self.s)} less than your exact request" if save >= 1 else ", no cheaper than your exact request") + "."
+                     + (f" Found: {'; '.join(many)}." if many else ""))
+        if other and other["why"]: L.append(other["why"])
         if other and other["note"]: L.append(other["note"])
         return L
 

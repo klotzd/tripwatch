@@ -90,7 +90,7 @@ alone. An alert says so if a flight in the itinerary is sold by another airline.
 
 **Other options:** if you limit a search to direct flights or to an airline, each scan also prices the same trip with any airline
 and the stops that trip type allows. The search card and weekly email show how much cheaper that is, month by month, and name up to four
-real flights. It roughly doubles the flight lookups, is always done last, and never sends an alert. To turn it off, choose *Only my
+real flights. Its headline price is one found live, because the price calendar cannot filter by journey time. It roughly doubles the flight lookups, is always done last, and never sends an alert. To turn it off, choose *Only my
 exact request* in the form or *Settings*, or use `--exact-only`.
 
 ## When scans run

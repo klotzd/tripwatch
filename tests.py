@@ -386,6 +386,24 @@ class T(unittest.TestCase):
         self.assertEqual([(x["price"], x["airline"], x["stops"]) for x in o["options"]], [(2000, "Demo Air and Other Air", 1), (2300, "Direct Air", 0)])
         self.assertEqual(o["months"][0], ["2027-01", None, 2000]); mail = a.db.mail(T0, "summary")[0][2]; self.assertIn("£1,000 less than your exact request", mail); self.assertIn("Direct Air, direct, £2,300", mail)
         n = a.src.n; a = self.app(a.src); a.scan(); self.assertEqual(a.src.n, n)                                                  # nothing is due, so nothing is looked up again
+    def test_a_calendar_price_nobody_can_book_is_not_presented_as_an_offer(self):
+        class Long(Stepped):                              # two cheap dates are really a 27-hour flight; the next cheapest is genuine
+            real = 2400
+            def get(self, **p):
+                out = super().get(**p); exact = "include_airlines" in p or p.get("stops") == 1
+                if exact: return out
+                if p["engine"] == "google_flights_calendar":
+                    for q in out["prices"]: q["price"] = {"2027-02-18": 1500, "2027-08-12": 1510, "2027-06-10": 2400}.get(q["outbound_date"], 2700)
+                if p["engine"] == "google_flights":
+                    d = p["outbound_date"]; leg = [{"airline": "A"}, {"airline": "B"}]
+                    return {"best_flights": [dict(price=self.real if d == "2027-06-10" else 2700, total_duration=1000, flights=leg)] + ([dict(price=1500, total_duration=1625, flights=leg)] if d == "2027-02-18" else [])}
+                return out
+        a, w = self.lim(Long()); a.scan(); o = a.other(w, a.assess(w)); self.assertEqual((o["low"], o["saving"]), (dict(total=2400, out="2027-06-10", back=o["low"]["back"], live=True), 600))
+        self.assertIn("shows £1,500 for 18 Feb", o["why"]); self.assertIn("takes 27h05 out, over your limit of 20 hours", o["why"]); self.assertEqual(a.src.log.count(("google_flights", False)), 2)
+        text = " ".join(a.notes(w, T0.isoformat(), a.assess(w), o)); self.assertIn("from £2,400", text); self.assertIn("£600 less", text)
+        a.watches.clear(); a.save(); f = Long(); f.real = 2900; a, w = self.lim(f, T0 + timedelta(1)); a.scan(w["id"]); o = a.other(w, a.assess(w)); self.assertEqual((o["low"]["total"], o["saving"]), (2700, 300))      # the best live fare wins
+        a.db.c.execute("update wider set data=?", (json.dumps(dict(note="", out="2027-02-18", back="2027-02-22", options=[dict(price=2700, airline="A", stops=1, minutes=9)])),)); o = a.other(w, a.assess(w))       # saved by the version before
+        self.assertEqual((o["low"]["total"], o["saving"]), (2700, 300)); self.assertIn("no flight within your limits was found", o["why"])
     def test_other_options_fill_in_when_the_exact_request_finds_nothing(self):
         a, w = self.lim(Stepped(fare=0)); al, pr = a.scan(); self.assertIn("no prices were returned", pr[0][1]); o = a.other(w, []); self.assertEqual((o["saving"], len(o["options"])), (None, 2))
         s = Backend(root=self.t.name).state()["watches"][0]; self.assertEqual((s["prices"], s["other"]["low"]["total"]), ([], 2000))
