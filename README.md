@@ -10,6 +10,8 @@ dates are well below normal or reach your target price.
 scans and emails have not yet run for real, and it is not yet known whether its alerts beat free tools. The reasoning, results so
 far and plans are in [idea.md](idea.md).
 
+The branch `main` is the released version. The steps below use it. Other branches may hold unfinished work.
+
 There are three ways to use it. Each builds on the one before.
 
 | | You need | You get |
@@ -21,9 +23,9 @@ There are three ways to use it. Each builds on the one before.
 On Windows, type `py` wherever this page says `python`.
 
 ## 1. Try the demo
-Download the code with git, or use *Code > Download ZIP* on GitHub. Then, in a terminal:
+Download the code with git, or use [the ZIP file](https://github.com/klotzd/tripwatch/archive/refs/heads/main.zip). Then, in a terminal:
 ```
-git clone https://github.com/klotzd/tripwatch
+git clone --branch main https://github.com/klotzd/tripwatch
 cd tripwatch
 python tripwatch.py ui --demo
 ```
@@ -58,7 +60,7 @@ repository, so this makes an ordinary private repository that can still pull upd
 1. Install git and the GitHub CLI (`gh`), and sign in with `gh auth login`.
 2. Run these one at a time. They work in PowerShell, and on Mac and Linux:
    ```
-   git clone https://github.com/klotzd/tripwatch my-trips
+   git clone --branch main https://github.com/klotzd/tripwatch my-trips
    cd my-trips
    git remote rename origin public
    git remote set-url --push public DISABLED
@@ -191,6 +193,10 @@ and Windows, where it also starts the page.
 - Fares are priced for one adult. Seats for a larger party are not checked.
 - The page sends your list only to the private repository in `origin`, and checks that it is still private each time. A
   `git push` you type yourself has no such check.
+- In a private copy, a change can be refused if your list was changed on GitHub in the meantime. The page then reports a failure, although
+  the change is saved on this computer. If it keeps failing, run `git rebase --abort`, `git fetch` and `git reset --keep origin/main` in the
+  folder. If git says that no rebase is in progress, go on. This takes GitHub's version: changes that were not sent are lost, so enter
+  them again.
 - "Business" is the cabin searched. Check for mixed-cabin legs before booking.
 - Only the outbound journey time is checked. Check the return.
 - Hotels are up to three pinned properties, not the whole market. Check the choice in `STATUS.md`.
