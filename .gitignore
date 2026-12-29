@@ -4,4 +4,5 @@ __pycache__/
 watches.json
 resolved.json
 prices.sqlite
-STATUS.md
+prices.sqlite-journal
+/STATUS.md
