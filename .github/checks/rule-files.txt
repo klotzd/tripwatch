@@ -1,0 +1,7 @@
+# Rule files: they change in main only, and agent-main must match main.
+# One path per line, from the top of the repository. A folder ends with "/".
+# The checks always read this list from main.
+CLAUDE.md
+SPEC.md
+.claude/
+.github/

@@ -1,0 +1,48 @@
+name: Rule files match main
+
+# For pull requests, "pull_request_target" makes GitHub run the copy of this
+# file on the default branch, so a pull request cannot switch off its own check.
+# Never run anything from the pull request here: it is only compared.
+on:
+  push:
+    branches: [agent-main]
+  pull_request_target:
+    branches: [agent-main]
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+# "bash" also makes a step fail when a command before a pipe fails.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  compare:
+    if: github.repository == 'klotzd/tripwatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      MAIN: main
+      WORK: agent-main
+      PR: ${{ github.event.pull_request.number }}
+    steps:
+      - name: Get the repository and the script from main
+        run: |
+          gh auth setup-git
+          git clone --quiet --no-checkout "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" .
+          git show "origin/$MAIN:.github/checks/compare-rules.sh" > "$RUNNER_TEMP/compare-rules.sh"
+      - name: Compare
+        run: |
+          head=""
+          if [ -n "$PR" ]; then
+            git fetch --quiet origin "refs/pull/$PR/head:refs/pr-head"
+            head=refs/pr-head
+          fi
+          bash "$RUNNER_TEMP/compare-rules.sh" "origin/$MAIN" "origin/$WORK" "$head" | tee "$RUNNER_TEMP/result"
+      - name: Show the result on the run's page
+        if: always()
+        run: |
+          { echo '```text'; cat "$RUNNER_TEMP/result"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

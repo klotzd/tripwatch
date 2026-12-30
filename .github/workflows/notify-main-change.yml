@@ -1,0 +1,46 @@
+name: Notice of changes to main
+
+# After a push, GitHub runs the copy of this file on main. The daily run uses
+# the copy on the default branch, agent-main. It catches a push that skipped,
+# removed or broke the first one.
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 5 * * *"
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: read
+
+# One at a time, so that two runs do not report the same change.
+concurrency:
+  group: notify-main-change
+
+# "bash" also makes a step fail when a command before a pipe fails.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  notify:
+    if: github.repository == 'klotzd/tripwatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      MAIN: main
+      WORK: agent-main
+      NOTIFY: ${{ github.repository_owner }}
+      BEFORE: ${{ github.event.before }}
+      AFTER: ${{ github.event.after }}
+      PUSHED_BY: ${{ github.event_name == 'push' && github.actor || '' }}
+    steps:
+      - name: Get the repository
+        run: |
+          gh auth setup-git
+          git clone --quiet "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" .
+          git checkout --quiet "$GITHUB_SHA"
+      - name: Open an issue
+        run: .github/checks/notify-main-change.sh
