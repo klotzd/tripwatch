@@ -22,6 +22,29 @@ def listed(names):
     names = list(names); return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
 
 
+def labels(a, watches):
+    """{id: destination}. Where several share a name, with as much of what differs as it takes to tell them apart."""
+    def details(w):
+        dates = [f"{word} {w[k]}" for word, k in (("from", "from"), ("until", "to")) if w.get(k)]
+        n = w.get("travellers", 1)
+        return (re.sub(r"(\d) star", r"\1-star", w["category"].replace("-", " ")), w["trip"].replace("-", " "),
+                airline_label(w) or "any airline", "direct only" if w.get("direct") else "stops as the trip allows",
+                "long haul" if w.get("long_haul") else "short haul", f"{n} traveller{'' if n == 1 else 's'}",
+                f"from {w.get('origin') or a.s['origin_label']}", " ".join(dates) or "any dates",
+                ", ".join(w.get("hotel_names") or []) or "hotels picked automatically", w["id"])
+    out, same = {}, {}
+    for w in watches:
+        same.setdefault(w["destination"].casefold(), []).append(w)
+    for ws in same.values():
+        shown = {w["id"]: () for w in ws}
+        for column in zip(*map(details, ws)):
+            taken = list(shown.values())
+            if len(set(column)) > 1:
+                shown = {i: (*t, text) if taken.count(t) > 1 else t for (i, t), text in zip(shown.items(), column)}
+        out.update({w["id"]: w["destination"] + (f" ({', '.join(shown[w['id']])})" if shown[w["id"]] else "") for w in ws})
+    return out
+
+
 def slug(url):
     """owner/repository of a github.com address, or None."""
     m = re.fullmatch(r"(?:https://(?:[^@/]+@)?github\.com/|git@github\.com:|ssh://git@github\.com/)([\w.-]+/[\w.-]+?)(?:\.git)?/?", url.strip())
@@ -96,7 +119,8 @@ class Backend:
                       for d, w, o, b, i, t, n, k, x in a.db.c.execute("select day,watch,d1,d2,item,total,normal,kind,detail from alerts where day>=? order by rowid desc limit 20", ((a.today - timedelta(60)).isoformat(),))
                       if o >= a.today.isoformat()]
             mixed = {g: a.mixed(ws) for g, ws in a.by_group(a.watches) if g}
-            shown = [{**self.watch(a, w, (wm, db)), "mixed": mixed.get(w.get("group"), False)} for w in a.watches]
+            label = labels(a, a.watches)
+            shown = [{**self.watch(a, w, (wm, db)), "mixed": mixed.get(w.get("group"), False), "label": label[w["id"]]} for w in a.watches]
             alerts = self.current(alerts, shown)
             return dict(mode="demo" if self.demo else "connected" if self.connected else "local", sync_error=self.sync_error, unshared=self.unshared, today=a.today.isoformat(),
                         has_key=bool(os.environ.get("SERPAPI_KEY")) or self.demo, currency=a.s["currency"], origin=a.s["origin_label"],
@@ -179,16 +203,46 @@ class Backend:
         except Problem as e: msg = f"The first scan had a problem: {e}"
         return dict(id=ids[0], message=f"Watching {listed(w['destination'] for w in new)}{' in ' + new[0]['group'] if new[0].get('group') else ''}. {msg}")
 
+    @staticmethod
+    def alert_settings(b):
+        """The alert settings this request names, for set_alerts, which checks them. Null or empty text asks to remove one; one that is missing is not touched."""
+        new = {}
+        for k in ("min_discount", "min_saving", "target_price"):
+            if k in b:
+                v = b[k]
+                try:
+                    new[k] = None if v == "" else float(v) if isinstance(v, (str, int)) and not isinstance(v, bool) else v
+                except (ValueError, OverflowError):
+                    name = {"min_discount": "discount", "min_saving": "minimum saving", "target_price": "target price"}[k]
+                    raise Problem(f"The {name} must be a number.") from None
+        if "target_only" in b:
+            if not isinstance(b["target_only"], (bool, type(None))):
+                raise Problem("The choice of alerts must be yes or no.")
+            new["target_only"] = b["target_only"]
+        return new
+
     def change(self, b):
+        ids, act = b.get("ids") or [b.get("id")], b.get("action")
+        if not isinstance(ids, list): raise Problem("Nothing was changed: the list of searches could not be read. Reload the page and try again.")
+        if len(ids) > 1:                                  # as requested, even if some have been removed since
+            if set(b) - {"id", "ids", "action", "min_discount", "min_saving"}:
+                raise Problem("Nothing was changed. For several destinations at once, only the discount and the minimum saving can be set. Reload the page and try again.")
+            if act == "alerts" and not self.alert_settings(b): return dict(message="Nothing was changed, because nothing was chosen.")
         self.pull(True); a = self.app()
         try:
-            ids = b.get("ids") or [b.get("id")]; ws = [w for w in a.watches if w["id"] in ids]; act = b.get("action")
+            ws = [w for w in a.watches if w["id"] in ids]; label = labels(a, a.watches)
             if not ws: raise Problem("That search no longer exists.")
+            before = [dict(w) for w in ws]
             for w in ws: self.change_one(a, w, act, b)
+            if act == "alerts" and len(ids) > 1:
+                already = [w for w, old in zip(ws, before) if w == old]; ws = [w for w in ws if w not in already]
+                if not ws: return dict(message=f"Nothing was changed. Already set for {listed(label[w['id']] for w in already)}.")
+                note = f" Already set for {listed(label[w['id']] for w in already)}." if already else ""
+            else: note, label = "", {w["id"]: w["destination"] for w in ws}
             a.save()                                      # only reached if every change was valid
         finally: a.db.c.close()
         self.push(f"{act} {', '.join(w['id'] for w in ws)}")
-        return dict(message={"remove": "Removed", "pause": "Paused", "resume": "Resumed", "alerts": "Settings saved for", "target": "Target price saved for"}[act] + f" {listed(w['destination'] for w in ws)}.")
+        return dict(message={"remove": "Removed", "pause": "Paused", "resume": "Resumed", "alerts": "Settings saved for", "target": "Target price saved for"}[act] + f" {listed(label[w['id']] for w in ws)}.{note}")
 
     def change_one(self, a, w, act, b):
             if act == "remove": a.watches.remove(w)
@@ -197,9 +251,8 @@ class Backend:
             elif act == "alerts":
                 if b.get("exact_only") is True: w["exact_only"] = True
                 elif b.get("exact_only") is False: w.pop("exact_only", None)
-                new = self.clean({k: b.get(k) for k in ("min_discount", "min_saving", "target_price", "target_only")})
                 if b.get("group") is not None: a.set_group(w, str(b["group"]))
-                set_alerts(w, **{k: new.get(k) for k in ("min_discount", "min_saving", "target_price", "target_only")})
+                set_alerts(w, **self.alert_settings(b))
             else: raise Problem("Unknown action.")
 
     def scan(self, b):
@@ -234,8 +287,8 @@ def seed(root):
     a = App(src, root, t - timedelta(42))
     a.add("Cape Town", "long-weekend", "business-flights", long_haul=True)
     a.add("Kyoto", "two-weeks", "standard-trip", long_haul=True, travellers=2, target_price=1700)
-    a.add_many(["Copenhagen", "Lisbon", "Porto"], "weekend", "economy-flights", group="City weekend")
-    a.db.c.close()
+    for w, target in zip(a.add_many(["Copenhagen", "Lisbon", "Porto"], "weekend", "economy-flights", group="City weekend"), (60, 80, 70)): set_alerts(w, target_price=target)
+    a.save(); a.db.c.close()
     for k in range(6, -1, -1):
         src.deals, src.level = (deals if k == 0 else set()), 1 + .02 * (k % 3)
         a = App(src, root, t - timedelta(7 * k)); a.s["monthly_call_cap"] = 10**6

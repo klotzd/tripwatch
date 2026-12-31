@@ -144,7 +144,8 @@ python tripwatch.py add "Lisbon" "Rome" "Porto" --group "Spring weekend" --trip 
 The page and the weekly summary rank a group's destinations by price if the searches price the same thing. If not (say, a
 flight and a hotel), they are listed with what each one covers and are not ranked. Each group's alerts come in their own email. Each
 destination is a separate search, so three destinations use three times the lookups. To add one later, use *Add a
-destination* on the group. To move an existing search, use its *Settings*.
+destination* on the group. To move an existing search, use its *Settings*. *Set % below normal for all* changes the percentage and the
+minimum saving for the whole group and leaves everything else, such as target prices, as it is.
 
 **One airline or alliance:** choose it on the page, or use `--airline`, which takes one alliance (oneworld, Star Alliance,
 SkyTeam), or one or more airlines by name or two-character code (`BA, Iberia`). "Normal" is then worked out from those fares
