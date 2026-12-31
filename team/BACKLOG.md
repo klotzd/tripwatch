@@ -4,7 +4,7 @@ Ordered: the top open item is next. Owner of this file: Planner.
 Status: open, building, blocked, closed, or merged with its commit.
 
 ## B-001: Changing the discount for a group changes only the discount
-Status: building | Covers: R-15, R-16, R-17, R-20, R-21, R-22 | Spec: 0.6 | Review: result only
+Status: merged, 8a3876efd8ffdaeb5662698a55d5e12dddf27de4 | Covers: R-15, R-16, R-17, R-20, R-21, R-22 | Spec: 0.6 | Review: result only
 Level: none, the usual level
 Accepted when (copied from `SPEC.md`, section 4):
 
@@ -73,3 +73,6 @@ Older faults, open findings and ideas, one line each.
 - Adding a search with a target of 0 saves it without a target and says nothing (`SPEC.md`, section 3).
 - For a single destination, a few malformed requests are accepted, such as a suggested target without a price (`SPEC.md`, section 3).
 - The tests print a `ResourceWarning` about an unclosed database connection; no test fails (seen at `7d27f58`, cause not examined).
+- For a single destination, the action `target` without a price removes the target and reports success. Low; part of the entry on malformed requests above (`B-001/M-010/F-01`).
+- When saving a group again sends a change that failed earlier, the message does not say so. Low, from B-001 (`B-001/M-010/F-02`).
+- `test_old_deal_is_marked_stale_after_a_failed_or_missed_scan` uses today's date and fails on a few days a year, such as 2027-05-06. Low (`B-001/M-010/F-03`).
