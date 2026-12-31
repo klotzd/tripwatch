@@ -825,8 +825,10 @@ def check_alerts(w):
 
 
 def set_alerts(w, **new):
-    """Change one watch's alert settings. None goes back to the category's figure (or to no target)."""
-    trial = {k: v for k, v in {**w, **new}.items() if k not in new or v not in (None, False) or (k == "min_saving" and v == 0 and v is not False)}
+    """Change one watch's alert settings. None goes back to the category's figure (or to no target). Anything left out stays."""
+    for k, name in (("min_discount", "discount"), ("min_saving", "minimum saving"), ("target_price", "target price")):
+        if isinstance(new.get(k), bool) or not isinstance(new.get(k), (int, float, type(None))): raise SystemExit(f"The {name} must be a number.")
+    trial = {k: v for k, v in {**w, **new}.items() if k not in new or v is not None and (k != "target_only" or v)}
     check_alerts(trial); w.clear(); w.update(trial)
 
 
