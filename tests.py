@@ -529,9 +529,47 @@ class GroupDiscount(unittest.TestCase):
         self.assertEqual(done(), [])
         self.change(min_discount=.3)
         self.assertEqual(done(), ["add", "commit", "push"])
-        sent.clear()
-        self.change(min_discount=.3)
-        self.assertEqual(done(), [])
+
+    @unittest.skipUnless(shutil.which("git") and os.name != "nt", "needs git")
+    def test_saving_again_sends_what_a_failure_left_behind(self):
+        remote, me = Path(self.root) / "remote.git", Path(self.root) / "me"
+        me.mkdir()
+        g = lambda *c, d=me: subprocess.run(["git", *c], cwd=d, check=True, capture_output=True, text=True).stdout
+        self.ids = three_targets(me)
+        shutil.copy(HERE / ".gitignore", me)
+        g("init", "-q", "--bare", "-b", "main", str(remote))
+        g("init", "-q", "-b", "main")
+        g("config", "user.name", "t")
+        g("config", "user.email", "t@example.com")
+        g("add", ".gitignore")
+        g("add", "-f", "watches.json")
+        g("commit", "-qm", "i")
+        g("remote", "add", "origin", str(remote))
+        g("push", "-q", "-u", "origin", "main")
+        self.be = Backend(root=me, private=True)
+        there = lambda: [w.get("min_discount") for w in json.loads(g("show", "main:watches.json", d=remote))]
+        count = lambda: int(g("rev-list", "--count", "main", d=remote))
+        # GitHub does not confirm that the repository is private.
+        self.be.told = False
+        self.assertRaises(Problem, self.change, min_discount=.3)
+        self.be.told = True
+        self.assertIn("Already set for", self.change(min_discount=.3))
+        self.assertEqual((there(), count()), ([.3] * 3, 2))
+        # The push itself is refused, after the commit.
+        hook = remote / "hooks" / "pre-receive"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        self.assertRaises(Problem, self.change, min_discount=.4)
+        self.assertRaises(Problem, self.change, min_discount=.4)
+        self.assertEqual(there(), [.3] * 3)
+        hook.unlink()
+        self.assertIn("Already set for", self.change(min_discount=.4))
+        self.assertEqual((there(), count()), ([.4] * 3, 3))
+        # Nothing is left to send, so there is no new commit.
+        self.change(min_discount=.4)
+        self.change()
+        self.assertEqual(count(), 3)
 
     def test_invalid_discount_is_refused(self):
         self.change(min_discount=.3, min_saving=10)
@@ -659,13 +697,21 @@ class GroupDiscount(unittest.TestCase):
 
     def test_demo_shows_the_case(self):
         from webui import seed
-        with tempfile.TemporaryDirectory() as t:
+
+        class Day(date):
+            """The invented prices depend on the day, so the test always uses the same one."""
+            @classmethod
+            def today(cls):
+                return cls(2026, 12, 31)
+
+        with tempfile.TemporaryDirectory() as t, unittest.mock.patch("webui.date", Day), unittest.mock.patch("tripwatch.date", Day):
             seed(t)
             be = Backend(demo=True, root=t)
             s = be.state()
             group = [w for w in s["watches"] if w["group"] == "City weekend"]
             self.assertEqual([(w["destination"], w["target_price"]) for w in group], [("Copenhagen", 60), ("Lisbon", 80), ("Porto", 70)])
-            self.assertEqual({a["destination"] for a in s["alerts"]}, {"Cape Town"})
+            # The same as in the version before, which had no targets for the group.
+            self.assertEqual(sorted((a["destination"], a["out"]) for a in s["alerts"]), [("Cape Town", "2027-04-22"), ("Cape Town", "2027-07-30")])
 
 
 def find_browser():
@@ -760,6 +806,19 @@ class PageInBrowser(unittest.TestCase):
         self.assertEqual(got["usual"][1], want(min_saving=25))
         for card, target in zip(got["cards"][0], (60, 80, 70)):
             self.assertIn(f"Alerts at £{target} per person or less, or at 20% below normal and £25 saved per person.", card)
+
+    def test_outcome_is_in_view_after_saving(self):
+        got = self.drive("""
+            const seen=async()=>{const text=await save();await new Promise(r=>setTimeout(r,200));const m=document.querySelector('#msg').getBoundingClientRect();
+              return{text,away:scrollY,inside:m.top>=0&&m.bottom<=innerHeight}};
+            const far=async()=>{await open();box().querySelector('details').open=true;await new Promise(r=>setTimeout(r,200));form().querySelector('.primary').scrollIntoView();return scrollY};
+            const a=await far();await note('nothing',[a,await seen()]);
+            const b=await far();percent().value='30';await note('changed',[b,await seen()])""")
+        for name, text in (("nothing", "Nothing was changed"), ("changed", "Settings saved for")):
+            scrolled, after = got[name][0]
+            self.assertGreater(scrolled, 200)
+            self.assertIn(text, after["text"])
+            self.assertTrue(after["inside"], after)
 
     def test_group_form_shows_what_each_destination_has(self):
         markup = "<img src=x onerror=document.title='run'>"

@@ -134,7 +134,7 @@ function groupSettings(ws){
   for(const s of[a,b]){s.prepend(new Option('Leave unchanged','keep'));s.value='keep'}
   const chosen=()=>({...(a.value==='keep'?{}:{min_discount:a.value===''?null:a.value/100}),...(b.value==='keep'?{}:{min_saving:b.value===''?null:+b.value})})
   const now=w=>`${w.label}: ${alertRule(w,w.rules)}${w.target_only?' Set to “Only my target price”, so the discount has no effect here.':''}`
-  const f=E('form',{class:'aform',onsubmit:e=>{e.preventDefault();act(f.querySelector('.primary'),'Saving',()=>api('change',{ids,action:'alerts',...chosen()}))}},
+  const f=E('form',{class:'aform',onsubmit:e=>{e.preventDefault();act(f.querySelector('.primary'),'Saving',()=>api('change',{ids,action:'alerts',...chosen()})).then(()=>$('#msg').scrollIntoView({block:'center'}))}},
    E('p',{style:'margin-top:12px'},'What each destination has now:'),E('ul',{style:'margin:4px 0 0;padding-left:20px'},...ws.map(w=>E('li',{},now(w)))),
    E('div',{class:'opts'},E('label',{},'Alert when below normal by',a),E('label',{},'and saving per person at least',b)),
    E('p',{class:'soft'},`Only what you choose here changes, for all ${ws.length} destinations. Target prices stay as they are. “Usual” ${kind?`is the setting for ${words(kind)}`:'takes each destination back to its own usual setting'}.`),

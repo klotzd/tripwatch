@@ -236,12 +236,12 @@ class Backend:
             for w in ws: self.change_one(a, w, act, b)
             if act == "alerts" and len(ids) > 1:
                 already = [w for w, old in zip(ws, before) if w == old]; ws = [w for w in ws if w not in already]
-                if not ws: return dict(message=f"Nothing was changed. Already set for {listed(label[w['id']] for w in already)}.")
                 note = f" Already set for {listed(label[w['id']] for w in already)}." if already else ""
             else: note, label = "", {w["id"]: w["destination"] for w in ws}
             a.save()                                      # only reached if every change was valid
         finally: a.db.c.close()
-        self.push(f"{act} {', '.join(w['id'] for w in ws)}")
+        self.push(f"{act} {', '.join(w['id'] for w in ws or already)}")       # also if nothing is new: an earlier change may still be unsent
+        if not ws: return dict(message="Nothing was changed." + note)
         return dict(message={"remove": "Removed", "pause": "Paused", "resume": "Resumed", "alerts": "Settings saved for", "target": "Target price saved for"}[act] + f" {listed(label[w['id']] for w in ws)}.{note}")
 
     def change_one(self, a, w, act, b):
