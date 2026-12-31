@@ -609,6 +609,8 @@ class GroupDiscount(unittest.TestCase):
         for other in (dict(target_price=None), dict(target_only=False), dict(exact_only=True), dict(group=""), dict(status="paused")):
             self.refused("Reload the page", min_discount=.3, **other)
         self.refused("Reload the page", action="target", target_price=50)
+        for rest in ({}, dict(min_discount=.3), dict(ids=[self.ids[0], "removed-meanwhile"])):
+            self.refused("Reload the page", action="target", **rest)            # without a price: it must not remove the targets
         self.refused("Reload the page", ids=[self.ids[0], "removed-meanwhile"], target_price=50)
         self.refused(ids=" ".join(self.ids), target_price=50)
 

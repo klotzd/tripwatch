@@ -225,7 +225,7 @@ class Backend:
         ids, act = b.get("ids") or [b.get("id")], b.get("action")
         if not isinstance(ids, list): raise Problem("Nothing was changed: the list of searches could not be read. Reload the page and try again.")
         if len(ids) > 1:                                  # as requested, even if some have been removed since
-            if set(b) - {"id", "ids", "action", "min_discount", "min_saving"}:
+            if act == "target" or set(b) - {"id", "ids", "action", "min_discount", "min_saving"}:
                 raise Problem("Nothing was changed. For several destinations at once, only the discount and the minimum saving can be set. Reload the page and try again.")
             if act == "alerts" and not self.alert_settings(b): return dict(message="Nothing was changed, because nothing was chosen.")
         self.pull(True); a = self.app()
