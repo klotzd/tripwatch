@@ -18,10 +18,10 @@ jobs:
           if [ "$private" = true ]; then echo "ok=true" >> "$GITHUB_OUTPUT"
           else echo "::notice::This repository is public, so nothing is scanned or saved here. Set up a private copy: see README.md."; fi
         env: { GH_TOKEN: "${{ github.token }}" }
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         if: steps.guard.outputs.ok
         with: { ref: "${{ github.ref_name }}" }   # newest data, even if this run was queued
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         if: steps.guard.outputs.ok
         with: { python-version: "3.12" }
       - if: steps.guard.outputs.ok
