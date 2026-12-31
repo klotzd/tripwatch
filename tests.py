@@ -5,7 +5,7 @@ from pathlib import Path
 from tripwatch import App, Fake, DataError, HERE
 from tripwatch import parse_airlines
 from webui import Backend, Problem
-import contextlib, io, json, os, shutil, sys, subprocess, threading, unittest.mock, urllib.request
+import contextlib, io, json, os, shutil, sys, subprocess, threading, unittest.mock, urllib.error, urllib.request
 T0 = date(2027, 1, 4)
 
 class Stepped(Fake):
@@ -126,9 +126,9 @@ class T(unittest.TestCase):
         self.app(Fake()); be = Backend(root=self.t.name); be.scan = lambda b: dict(message="")
         self.assertIn("Rome and Porto in G", be.add(dict(destinations=["Rome", "Porto"], group="G", trip="weekend", category="economy-flights"))["message"])
         ws = lambda: be.state()["watches"]; ids = [w["id"] for w in ws()]
-        be.change(dict(ids=ids, action="alerts", target_price="90", group="H")); self.assertEqual([(w["target_price"], w["group"]) for w in ws()], [(90, "H")] * 2)
-        with self.assertRaises(SystemExit): be.change(dict(ids=ids, action="alerts", target_price="-1", group="Z"))
-        self.assertEqual([w["group"] for w in ws()], ["H", "H"]); be.change(dict(ids=ids[:1], action="alerts", group="")); self.assertEqual([w["group"] for w in ws()], [None, "H"])
+        be.change(dict(ids=ids, action="alerts", min_discount=.3, min_saving="10")); self.assertEqual([(w["min_discount"], w["min_saving"]) for w in ws()], [(.3, 10)] * 2)
+        with self.assertRaises(SystemExit): be.change(dict(ids=ids, action="alerts", min_discount=.4, min_saving="-1"))
+        self.assertEqual([(w["min_discount"], w["min_saving"], w["group"]) for w in ws()], [(.3, 10, "G")] * 2); be.change(dict(ids=ids[:1], action="alerts", group="")); self.assertEqual([w["group"] for w in ws()], [None, "G"])
         self.assertEqual(be.preview(dict(destinations=["A", "B", "C"], trip="weekend", category="economy-flights"))["monthly"], 3 * ws()[0]["monthly"])
         be.change(dict(ids=ids, action="remove")); self.assertEqual(ws(), [])
     def test_target_only_ignores_discounts(self):
@@ -439,4 +439,414 @@ class T(unittest.TestCase):
         a = self.app(Fake()); y = (HERE / ".github/workflows/watch.yml").read_text()
         for k, d in (("trip", a.trips), ("category", a.cats)):
             self.assertEqual(set(re.search(rf"\n      {k}:.*options: \[(.*?)\]", y)[1].split(", ")), set(d))
+
+
+def three_targets(root):
+    """An invented group with a target price of its own for each destination, and no prices."""
+    a = App(Fake(), root)
+    new = a.add_many(["Copenhagen", "Lisbon", "Porto"], "weekend", "economy-flights", group="City weekend")
+    for w, target in zip(new, (60, 80, 70)):
+        w["target_price"] = float(target)
+    a.save()
+    a.db.c.close()
+    return [w["id"] for w in new]
+
+
+def saved(root):
+    return json.loads((Path(root) / "watches.json").read_text("utf-8"))
+
+
+@contextlib.contextmanager
+def serving(be, wrap=lambda h: h):
+    """The real server for this backend. wrap may extend its request handler."""
+    import webui
+    real = webui.handler
+    with unittest.mock.patch("webui.handler", lambda *a: wrap(real(*a))):
+        srv, port = webui.listen(be, 8870)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+class GroupDiscount(unittest.TestCase):
+    """Changing the discount of a group: the program's side."""
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.root = t.name
+        self.ids = three_targets(self.root)
+        self.be = Backend(root=self.root)
+
+    def change(self, **b):
+        return self.be.change({"ids": self.ids, "action": "alerts", **b})["message"]
+
+    def refused(self, *words, **b):
+        before = (Path(self.root) / "watches.json").read_bytes()
+        with self.assertRaises((Problem, SystemExit), msg=str(b)) as e:
+            self.change(**b)
+        for word in words:
+            self.assertIn(word, str(e.exception), b)
+        self.assertEqual((Path(self.root) / "watches.json").read_bytes(), before, b)
+
+    def test_group_percentage_leaves_targets_alone(self):
+        self.change(min_discount=.3)
+        self.assertEqual([w.get("target_price") for w in saved(self.root)], [60, 80, 70])
+
+    def test_each_half_changes_alone_and_both_together(self):
+        for new in ({"min_discount": .3}, {"min_saving": 0}, {"min_discount": .4, "min_saving": 25},
+                    {"min_discount": None}, {"min_saving": None}):
+            want = [{k: v for k, v in {**w, **new}.items() if v is not None} for w in saved(self.root)]
+            self.assertEqual(self.change(**new), "Settings saved for Copenhagen, Lisbon and Porto.")
+            self.assertEqual(saved(self.root), want, new)
+
+    def test_nothing_chosen_changes_nothing(self):
+        before = (Path(self.root) / "watches.json").read_bytes()
+        self.assertIn("Nothing was changed", self.change())
+        self.assertEqual((Path(self.root) / "watches.json").read_bytes(), before)
+
+    def test_message_names_only_the_changed(self):
+        self.be.change(dict(id=self.ids[1], action="alerts", min_discount=.3))
+        self.be.change(dict(id=self.ids[0], action="remove"))
+        self.assertEqual(self.change(min_discount=.3), "Settings saved for Porto. Already set for Lisbon.")
+        self.assertIn("Nothing was changed", self.change(min_discount=.3))
+
+    def test_no_commit_without_a_change_in_connected_mode(self):
+        sent = []
+
+        class Recorded(Backend):
+            def run(self, *c, check=True):
+                sent.append(c)
+                return (1 if "--quiet" in c else 0), "main" if c[0] == "git" else "true"
+
+        self.be = Recorded(root=self.root, private=True)
+        self.be.repo = None
+        self.be.connected = True
+        done = lambda: [c[1] for c in sent if c[1] in ("add", "commit", "push")]
+        self.change()
+        self.assertEqual(done(), [])
+        self.change(min_discount=.3)
+        self.assertEqual(done(), ["add", "commit", "push"])
+
+    @unittest.skipUnless(shutil.which("git") and os.name != "nt", "needs git")
+    def test_saving_again_sends_what_a_failure_left_behind(self):
+        remote, me = Path(self.root) / "remote.git", Path(self.root) / "me"
+        me.mkdir()
+        g = lambda *c, d=me: subprocess.run(["git", *c], cwd=d, check=True, capture_output=True, text=True).stdout
+        self.ids = three_targets(me)
+        shutil.copy(HERE / ".gitignore", me)
+        g("init", "-q", "--bare", "-b", "main", str(remote))
+        g("init", "-q", "-b", "main")
+        g("config", "user.name", "t")
+        g("config", "user.email", "t@example.com")
+        g("add", ".gitignore")
+        g("add", "-f", "watches.json")
+        g("commit", "-qm", "i")
+        g("remote", "add", "origin", str(remote))
+        g("push", "-q", "-u", "origin", "main")
+        self.be = Backend(root=me, private=True)
+        there = lambda: [w.get("min_discount") for w in json.loads(g("show", "main:watches.json", d=remote))]
+        count = lambda: int(g("rev-list", "--count", "main", d=remote))
+        # GitHub does not confirm that the repository is private.
+        self.be.told = False
+        self.assertRaises(Problem, self.change, min_discount=.3)
+        self.be.told = True
+        self.assertIn("Already set for", self.change(min_discount=.3))
+        self.assertEqual((there(), count()), ([.3] * 3, 2))
+        # The push itself is refused, after the commit.
+        hook = remote / "hooks" / "pre-receive"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        self.assertRaises(Problem, self.change, min_discount=.4)
+        self.assertRaises(Problem, self.change, min_discount=.4)
+        self.assertEqual(there(), [.3] * 3)
+        hook.unlink()
+        self.assertIn("Already set for", self.change(min_discount=.4))
+        self.assertEqual((there(), count()), ([.4] * 3, 3))
+        # Nothing is left to send, so there is no new commit.
+        self.change(min_discount=.4)
+        self.change()
+        self.assertEqual(count(), 3)
+
+    def test_invalid_discount_is_refused(self):
+        self.change(min_discount=.3, min_saving=10)
+        for bad in (0, "0", .009, .991, 1, -.1, "abc", True, False, [], [.3], {}, float("nan"), float("inf"), 10**400):
+            self.refused("discount", min_discount=bad)
+            self.refused("discount", ids=self.ids[:1], min_discount=bad)
+            self.refused("discount", min_discount=bad, min_saving=20)
+        for bad in (-1, "-1", "abc", True, False, [], [5], {}, float("nan"), float("inf"), 10**400):
+            self.refused("saving", min_saving=bad)
+            self.refused("saving", ids=self.ids[:1], min_saving=bad)
+        for good in (.01, .99):
+            self.change(min_discount=good)
+        self.change(min_saving=0)
+        self.assertEqual([w["min_saving"] for w in saved(self.root)], [0, 0, 0])
+
+    def test_zero_is_refused_on_the_command_line(self):
+        shutil.copy(HERE / "tripwatch.py", self.root)
+        shutil.copy(HERE / "presets.toml", self.root)
+        run = lambda *a: subprocess.run([sys.executable, "tripwatch.py", "alerts", self.ids[0], *a], cwd=self.root,
+                                        capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(run("--below", "30").returncode, 0)
+        before = saved(self.root)
+        self.assertEqual((before[0]["min_discount"], before[0]["target_price"]), (.3, 60))
+        for option, word in (("--below", "discount"), ("--target", "target")):
+            p = run(option, "0")
+            self.assertNotEqual(p.returncode, 0)
+            self.assertIn(word, p.stderr)
+            self.assertEqual(saved(self.root), before)
+        self.assertEqual(run("--saving", "0").returncode, 0)
+        self.assertEqual(saved(self.root)[0]["min_saving"], 0)
+        self.assertEqual(run("--below", "default", "--target", "default").returncode, 0)
+        self.assertFalse({"min_discount", "target_price"} & set(saved(self.root)[0]))
+
+    def test_group_request_with_any_other_setting_is_refused(self):
+        old_page = dict(group="City weekend", min_discount=.3, min_saving="", target_price="60", target_only=False)
+        self.refused("Reload the page", **old_page)
+        for other in (dict(target_price=None), dict(target_only=False), dict(exact_only=True), dict(group=""), dict(status="paused")):
+            self.refused("Reload the page", min_discount=.3, **other)
+        self.refused("Reload the page", action="target", target_price=50)
+        for rest in ({}, dict(min_discount=.3), dict(ids=[self.ids[0], "removed-meanwhile"])):
+            self.refused("Reload the page", action="target", **rest)            # without a price: it must not remove the targets
+        self.refused("Reload the page", ids=[self.ids[0], "removed-meanwhile"], target_price=50)
+        self.refused(ids=" ".join(self.ids), target_price=50)
+
+    def test_single_destination_keeps_what_is_missing(self):
+        one = lambda **b: self.be.change(dict(id=self.ids[0], action="alerts", **b))
+        one(min_discount=.3, min_saving="0", target_only=True, exact_only=True)
+        full = saved(self.root)[0]
+        self.assertEqual((full["min_discount"], full["min_saving"], full["target_price"], full["target_only"], full["exact_only"]), (.3, 0, 60, True, True))
+        one(min_discount=.4)
+        self.assertEqual(saved(self.root)[0], {**full, "min_discount": .4})
+        one()
+        self.assertEqual(saved(self.root)[0], {**full, "min_discount": .4})
+        # What the page sends when the target field was emptied.
+        one(group="City weekend", min_discount=.4, min_saving="0", target_price="", target_only=False, exact_only=False)
+        self.assertEqual(saved(self.root)[0], {k: v for k, v in {**full, "min_discount": .4}.items() if k not in ("target_price", "target_only", "exact_only")})
+
+    def test_same_names_are_told_apart(self):
+        a = App(Fake(), self.root)
+        hotel = a.add("Lisbon", "weekend", "hotel-5-star", group="City weekend")
+        far = a.add("Lisbon", "weekend", "hotel-5-star", group="City weekend", travellers=2)
+        a.db.c.close()
+        self.ids += [hotel["id"], far["id"]]
+        names = ["Lisbon (economy flights)", "Lisbon (hotel 5-star, 1 traveller)", "Lisbon (hotel 5-star, 2 travellers)"]
+        self.assertEqual([w["label"] for w in self.be.state()["watches"]], ["Copenhagen", names[0], "Porto", *names[1:]])
+        self.assertEqual(self.change(min_discount=.3), f"Settings saved for Copenhagen, {names[0]}, Porto, {names[1]} and {names[2]}.")
+
+    def test_file_from_the_version_before(self):
+        # Written by commit 563d902, for a search with every alert setting.
+        old = """[
+  {
+    "id": "lisbon-weekend-economy-flights-0a1b2c",
+    "destination": "Lisbon",
+    "trip": "weekend",
+    "category": "economy-flights",
+    "group": "City weekend",
+    "exact_only": true,
+    "travellers": 1,
+    "every_days": 7,
+    "target_price": 80.0,
+    "target_only": true,
+    "min_discount": 0.25,
+    "min_saving": 0.0,
+    "status": "active",
+    "added": "2026-12-01"
+  },
+  {
+    "id": "porto-weekend-economy-flights-0a1b2d",
+    "destination": "Porto",
+    "trip": "weekend",
+    "category": "economy-flights",
+    "group": "City weekend",
+    "travellers": 1,
+    "status": "active",
+    "added": "2026-12-01"
+  }
+]
+"""
+        f = Path(self.root) / "watches.json"
+        f.write_text(old, "utf-8")
+        self.ids = [w["id"] for w in json.loads(old)]
+        self.assertEqual(len(self.be.state()["watches"]), 2)
+        self.change()
+        self.assertEqual(f.read_text("utf-8"), old)
+        self.change(min_discount=.3)
+        self.assertEqual(f.read_text("utf-8"), old.replace("0.25", "0.3").replace('"added": "2026-12-01"\n  }\n]', '"added": "2026-12-01",\n    "min_discount": 0.3\n  }\n]'))
+
+    def test_other_websites_cannot_change_a_group(self):
+        before = saved(self.root)
+        body = json.dumps(dict(ids=self.ids, action="alerts", min_discount=.3)).encode()
+        with serving(self.be) as url:
+            def status(data=body, **headers):
+                q = urllib.request.Request(url + "/api/change", data, {"Content-Type": "application/json", **headers})
+                try:
+                    return urllib.request.urlopen(q).status
+                except urllib.error.HTTPError as e:
+                    with e:
+                        return e.code
+            self.assertEqual(status(Origin="https://example.com"), 403)
+            self.assertEqual(status(Host="example.com"), 403)
+            for kind in ("text/plain", "application/x-www-form-urlencoded"):
+                self.assertEqual(status(**{"Content-Type": kind}), 403)
+            self.assertEqual(status(None), 404)
+            self.assertEqual(saved(self.root), before)
+            self.assertEqual(status(Origin=url), 200)
+            self.assertNotEqual(saved(self.root), before)
+
+    def test_demo_shows_the_case(self):
+        from webui import seed
+
+        class Day(date):
+            """The invented prices depend on the day, so the test always uses the same one."""
+            @classmethod
+            def today(cls):
+                return cls(2026, 12, 31)
+
+        with tempfile.TemporaryDirectory() as t, unittest.mock.patch("webui.date", Day), unittest.mock.patch("tripwatch.date", Day):
+            seed(t)
+            be = Backend(demo=True, root=t)
+            s = be.state()
+            group = [w for w in s["watches"] if w["group"] == "City weekend"]
+            self.assertEqual([(w["destination"], w["target_price"]) for w in group], [("Copenhagen", 60), ("Lisbon", 80), ("Porto", 70)])
+            # The same as in the version before, which had no targets for the group.
+            self.assertEqual(sorted((a["destination"], a["out"]) for a in s["alerts"]), [("Cape Town", "2027-04-22"), ("Cape Town", "2027-07-30")])
+
+
+def find_browser():
+    names = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome")
+    places = ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Chromium.app/Contents/MacOS/Chromium"]
+    places += [str(Path(os.environ[k]) / "Google/Chrome/Application/chrome.exe") for k in ("ProgramFiles", "ProgramFiles(x86)", "LocalAppData") if os.environ.get(k)]
+    return next(filter(None, map(shutil.which, names)), None) or next((p for p in places if Path(p).is_file()), None)
+
+
+BROWSER = find_browser()
+MUST_HAVE_BROWSER = sys.platform == "linux" and os.environ.get("GITHUB_ACTIONS") == "true"
+
+# Added to the real page. A test's own steps follow it. note() reports to the test, which also records what is saved at that moment.
+DRIVER = """<script>(async()=>{
+const wait=async(f,what)=>{for(let i=0;i<400;i++){const x=f();if(x)return x;await new Promise(r=>setTimeout(r,25))}throw Error('Waited in vain for '+what)};
+const note=(name,value)=>fetch('/note',{method:'POST',body:JSON.stringify({name,value})});
+const box=()=>document.querySelector('.group'),form=()=>box().querySelector('form.aform');
+const open=async()=>{await wait(()=>box(),'the group');[...box().querySelectorAll(':scope>.foot button')].find(b=>/for all$/.test(b.textContent)).click();return wait(form,'the form')};
+const field=start=>[...form().querySelectorAll('label')].find(l=>l.textContent.startsWith(start)).querySelector('select');
+const percent=()=>field('Alert when below normal by'),saving=()=>field('and saving per person');
+const save=async()=>{const m=document.querySelector('#msg');m.textContent='';form().querySelector('.primary').click();await wait(()=>!form()&&m.textContent,'the message');return m.textContent};
+try{%s}catch(e){await note('error',String(e))}await note('end')})()</script>"""
+
+
+class PageInBrowser(unittest.TestCase):
+    """The real page in an installed Chrome or Chromium."""
+    def setUp(self):
+        if not BROWSER:
+            if MUST_HAVE_BROWSER:
+                self.fail("No Chrome or Chromium found. On GitHub's Linux machines the page has to be tested.")
+            self.skipTest("no Chrome or Chromium found, so the page itself is not tested")
+        t = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(t.cleanup)
+        self.root = Path(t.name) / "data"
+        self.root.mkdir()
+        self.profile = Path(t.name) / "profile"
+        self.ids = three_targets(self.root)
+
+    def drive(self, steps):
+        """Run the steps in the page. Returns {name: (what the page reported, what was saved then)}."""
+        notes, ended, root = {}, threading.Event(), self.root
+
+        def wrap(handler):
+            class Driven(handler):
+                def send(self, code, body, kind="application/json"):
+                    if kind == "text/html":
+                        body = body.replace(b"</body>", (DRIVER % steps).encode() + b"</body>")
+                    super().send(code, body, kind)
+
+                def do_POST(self):
+                    if self.path != "/note":
+                        return super().do_POST()
+                    n = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                    notes[n["name"]] = n.get("value"), saved(root)
+                    self.send(200, {})
+                    if n["name"] == "end":
+                        ended.set()
+            return Driven
+
+        with serving(Backend(root=self.root), wrap) as url:
+            p = subprocess.Popen([BROWSER, "--headless=new", "--disable-gpu", "--no-first-run", "--disable-background-networking", "--disable-dev-shm-usage",
+                                  *(["--no-sandbox"] if sys.platform == "linux" else []), f"--user-data-dir={self.profile}", url + "/"],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                self.assertTrue(ended.wait(60), f"The page did not finish. So far: {list(notes)}")
+            finally:
+                p.terminate()
+                p.wait(20)
+        self.assertNotIn("error", notes, notes.get("error", [""])[0])
+        return notes
+
+    def test_percentage_for_all_keeps_each_target(self):
+        got = self.drive("await open();percent().value='30';await note('saved',await save())")["saved"][1]
+        self.assertEqual([w.get("target_price") for w in got], [60, 80, 70])
+        self.assertEqual([w.get("min_discount") for w in got], [.3, .3, .3])
+
+    def test_group_form_changes_only_what_was_chosen(self):
+        before = saved(self.root)
+        got = self.drive("""
+            await open();await note('nothing',await save());
+            await open();percent().value='30';await note('percent',await save());
+            await open();saving().value='0';await note('saving',await save());
+            await open();percent().value='40';saving().value='25';await note('both',await save());
+            await open();percent().value='';await note('usual',await save());
+            await note('cards',[...box().querySelectorAll('.watch')].map(x=>x.textContent))""")
+        self.assertIn("Nothing was changed", got["nothing"][0])
+        self.assertEqual(got["nothing"][1], before)
+        want = lambda **new: [{**w, **new} for w in before]
+        self.assertEqual(got["percent"], ("Settings saved for Copenhagen, Lisbon and Porto.", want(min_discount=.3)))
+        self.assertEqual(got["saving"][1], want(min_discount=.3, min_saving=0))
+        self.assertEqual(got["both"][1], want(min_discount=.4, min_saving=25))
+        self.assertEqual(got["usual"][1], want(min_saving=25))
+        for card, target in zip(got["cards"][0], (60, 80, 70)):
+            self.assertIn(f"Alerts at £{target} per person or less, or at 20% below normal and £25 saved per person.", card)
+
+    def test_outcome_is_in_view_after_saving(self):
+        got = self.drive("""
+            const seen=async()=>{const text=await save();await new Promise(r=>setTimeout(r,200));const m=document.querySelector('#msg').getBoundingClientRect();
+              return{text,away:scrollY,inside:m.top>=0&&m.bottom<=innerHeight}};
+            const far=async()=>{await open();box().querySelector('details').open=true;await new Promise(r=>setTimeout(r,200));form().querySelector('.primary').scrollIntoView();return scrollY};
+            const a=await far();await note('nothing',[a,await seen()]);
+            const b=await far();percent().value='30';await note('changed',[b,await seen()])""")
+        for name, text in (("nothing", "Nothing was changed"), ("changed", "Settings saved for")):
+            scrolled, after = got[name][0]
+            self.assertGreater(scrolled, 200)
+            self.assertIn(text, after["text"])
+            self.assertTrue(after["inside"], after)
+
+    def test_group_form_shows_what_each_destination_has(self):
+        markup = "<img src=x onerror=document.title='run'>"
+        a = App(Fake(), self.root)
+        a.watches[2].update(target_only=True)
+        a.watches[0].update(min_discount=.35)
+        for name, category in (("Lisbon", "hotel-5-star"), (markup, "economy-flights")):
+            a.add(name, "weekend", category, group="City weekend")
+        a.db.c.close()
+        got = self.drive("""
+            const f=await open();await new Promise(r=>setTimeout(r,200));
+            await note('form',{controls:[...f.querySelectorAll('input,select,textarea')].map(x=>[x.tagName,x.closest('label').firstChild.textContent,x.selectedOptions[0].textContent]),
+              usual:[percent(),saving()].map(s=>[...s.options].filter(o=>o.textContent.startsWith('Usual')).map(o=>o.textContent)),
+              lines:[...f.querySelectorAll('li')].map(x=>x.textContent),images:document.images.length,title:document.title,
+              buttons:[...box().querySelectorAll(':scope>.foot button')].map(b=>b.textContent)});
+            await note('saved',await save())""")["form"][0]
+        self.assertEqual(got["controls"], [["SELECT", "Alert when below normal by", "Leave unchanged"], ["SELECT", "and saving per person at least", "Leave unchanged"]])
+        self.assertEqual(got["usual"], [["Usual"], ["Usual"]])
+        self.assertEqual(got["lines"], [
+            "Copenhagen: Alerts at £60 per person or less, or at 35% below normal and £50 saved per person.",
+            "Lisbon (economy flights): Alerts at £80 per person or less, or at 20% below normal and £50 saved per person.",
+            "Porto: Alerts at £70 per person or less. Set to “Only my target price”, so the discount has no effect here.",
+            "Lisbon (hotel 5-star): Alerts at 25% below normal and £150 saved per person.",
+            f"{markup}: Alerts at 20% below normal and £50 saved per person."])
+        self.assertIn("Set % below normal for all", got["buttons"])
+        self.assertEqual((got["images"], got["title"]), (0, "Current searches | Trip Watch"))
+
+
 if __name__ == "__main__": unittest.main()
